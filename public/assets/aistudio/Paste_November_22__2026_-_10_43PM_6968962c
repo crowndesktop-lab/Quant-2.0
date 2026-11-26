@@ -1,0 +1,631 @@
+Hermes Quant Suite — Stage 2 Technical Investigation Report (Read-Only)
+Audit Posture: Strict Read-Only Code Verification (server.ts, src/App.tsx, src/types.ts, src/utils/api.ts, package.json, db_state.json)
+Files Modified: 0 | Dependencies Installed: 0 | Configuration Changes: 0
+Verification Standard: Every finding below was checked directly against the live source code on disk. Stage 1 claims that were inaccurate, imprecise, or overstated are explicitly called out in Section C.
+PRIORITY 1 — SECURITY
+1.1 Missing API Authentication
+Exact source file: server.ts
+Function and line number: Express app initialization (server.ts:14–16) and all 32 /api/* route handlers (server.ts:1810 through server.ts:6456, comprising 5 GET routes and 27 POST routes).
+Current behavior: Zero authentication, session verification, or authorization middleware is registered before any /api/* route. Destructive and cost-bearing routes — including POST /api/history/clear (server.ts:2488), POST /api/brain/import (server.ts:6065), POST /api/brain/config (server.ts:6403), POST /api/thresholds/update (server.ts:4007), POST /api/brain/chat (server.ts:6088), POST /api/analyst/analyze (server.ts:3923), and POST /api/tts/elevenlabs (server.ts:6456) — execute directly on any incoming HTTP request.
+Reproduction scenario:
+From any external client or shell with network reachability to the server, send:
+curl -X POST http://localhost:3000/api/history/clear
+Server responds 200 OK, wipes state.signals, resets performance counters, and writes the wiped state to db_state.json.
+Similarly, sending POST /api/brain/chat consumes the server's GEMINI_API_KEY quota without any credential check.
+Severity: CRITICAL (Note: In a private preview protected by an upstream identity proxy, external reachability is mitigated by the platform perimeter, but any shared deployment or direct host exposure leaves all 32 endpoints completely open.)
+Recommended minimal code-level repair:
+Add a server-side requireAuth middleware applied to all /api/* routes (or at minimum all mutating POST routes and secret/cost-bearing routes), backed by either Firebase Auth ID token verification or a server-side Authorization: Bearer <token> session verified via crypto.timingSafeEqual against a server-side secret (process.env.HERMES_ADMIN_PASSCODE or hashed first-run bootstrap credential — never hardcoded, never stored in localStorage).
+Possible regression risks:
+Frontend polling in src/App.tsx (GET /api/state, POST /api/scan, etc.) will receive 401 Unauthorized until src/utils/api.ts (safeFetchJson) attaches the Authorization: Bearer header and an in-memory login gate is added.
+Background server loops (setInterval in server.ts) call internal functions directly, not HTTP routes, so they will not break.
+1.2 Open CORS Configuration
+Exact source file: server.ts
+Function and line number: Top-level Express middleware registration, server.ts:15 (app.use(cors());).
+Current behavior: cors() is invoked with default options, emitting Access-Control-Allow-Origin: * for every route. Combined with missing authentication (1.1), any website open in a user's browser can issue cross-origin fetch() calls to http://localhost:3000/api/* (or a deployed domain) to read GET /api/state (including secrets) or mutate state via POST.
+Reproduction scenario:
+Host a page on https://untrusted-site.example while Hermes runs on http://localhost:3000 (or a shared URL).
+Execute in page JS: fetch('http://localhost:3000/api/state').then(r => r.json()).then(console.log) or fetch('http://localhost:3000/api/history/clear', { method: 'POST' }).
+Browser permits the response read and state mutation because Access-Control-Allow-Origin: * is returned.
+Severity: HIGH
+Recommended minimal code-level repair:
+Replace app.use(cors()); with an explicit origin allowlist derived from process.env.ALLOWED_ORIGINS (comma-separated) plus same-origin requests (!origin):
+Ts
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+app.use(cors({
+  origin(origin, cb) {
+    if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+    return cb(null, false);
+  },
+  methods: ['GET', 'POST'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
+Possible regression risks:
+Because the React SPA is served from the same Express server (server.ts:6600–6630), same-origin requests do not require wildcard CORS. However, if a user runs Vite on a separate port or embeds the app from an unlisted origin, cross-origin calls will be rejected unless that origin is listed in ALLOWED_ORIGINS.
+1.3 Server-Side Request Forgery (SSRF) via Custom API Endpoint & SOCKS5 Configuration
+Exact source file: server.ts (and UI configuration surface in src/App.tsx)
+Function and line number:
+Config writer: app.post('/api/brain/config', ...) at server.ts:6403–6453 (specifically bigpickle_config assignment at server.ts:6424–6436)
+Outbound requester: callCustomAPI(...) at server.ts:1500–1580 (URL parsing at server.ts:1507–1510, SOCKS5 agent instantiation at server.ts:1549–1552, http.request / https.request at server.ts:1556)
+Trigger routes: POST /api/brain/chat (server.ts:6135–6164) and POST /api/brain/feed-intelligence (server.ts:6297–6334)
+Current behavior:
+POST /api/brain/config accepts arbitrary strings for bigpickle_config.api_endpoint, socks5_host, and socks5_port with zero URL, scheme, hostname, or IP range validation.
+callCustomAPI parses endpoint with legacy url.parse(endpoint) (server.ts:1507), allows both http: and https:, attaches SocksProxyAgent('socks5://...') when useSocks5 is true (server.ts:1550), and sends an HTTP POST request directly from the server process to whatever host/port was configured, returning response fragments in errors/content.
+Reproduction scenario:
+Send POST /api/brain/config with:
+JSON
+{
+  "ai_provider": "bigpickle",
+  "bigpickle_config": {
+    "api_endpoint": "http://169.254.169.254/computeMetadata/v1/",
+    "use_socks5": false
+  }
+}
+Trigger POST /api/brain/chat with {"message": "ping"}.
+Server issues an outbound HTTP request to the link-local metadata IP (or internal VPC service / 127.0.0.1:<port>), or opens a TCP tunnel to an arbitrary socks5_host:socks5_port.
+Severity: CRITICAL
+Recommended minimal code-level repair:
+Validate api_endpoint in both POST /api/brain/config and callCustomAPI:
+Parse with new URL(endpoint); require protocol === 'https:' only.
+Enforce an explicit hostname allowlist (e.g., configurable process.env.ALLOWED_CUSTOM_AI_HOSTS defaulting to known LLM API hosts).
+Resolve DNS (dns.promises.lookup(..., { all: true })) before connecting and reject any loopback (127.0.0.0/8, ::1), RFC1918 private (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local/metadata (169.254.0.0/16, fe80::/10), or unique-local IPv6 (fc00::/7) address; disable automatic redirects.
+Remove client-configurable socks5_host/socks5_port (move proxy configuration strictly to server-side process.env if needed at all).
+Possible regression risks:
+Users attempting to point bigpickle_config.api_endpoint at a local Ollama/LM Studio instance (http://127.0.0.1:11434) or custom SOCKS5 tunnel from the UI will be blocked unless explicitly enabled via server-side environment allowlist.
+1.4 API Key Exposure Through GET /api/state (and Client Storage Leak)
+Exact source file: server.ts, db_state.json, and src/App.tsx
+Function and line number:
+app.get('/api/state', ...) at server.ts:2044–2061 (returns { ...state, ... }, serializing state.bigpickle_config.api_key in plaintext on every poll)
+app.get('/api/brain/export', ...) at server.ts:6046–6062 (does NOT export bigpickle_config, which is good, unlike /api/state)
+app.post('/api/brain/config', ...) at server.ts:6445 (echoes bigpickle_config including raw api_key)
+db_state.json (persists "api_key": "sk-pickle-default-key-12345" in plaintext on disk)
+Additional client-side finding: src/App.tsx:463 & src/App.tsx:3035 store an ElevenLabs API key in localStorage.getItem('hermes_elevenlabs_key') and transmit it in the JSON body to POST /api/tts/elevenlabs (server.ts:6458, 6464).
+Current behavior: Every GET /api/state response (polled every few seconds by the UI) includes the unredacted bigpickle_config.api_key field. Any network observer, XSS payload, or cross-origin caller (under 1.2) retrieves the stored third-party API key immediately. By contrast, GEMINI_API_KEY is kept exclusively in process.env.GEMINI_API_KEY and is not exposed via /api/state.
+Reproduction scenario:
+curl -s http://localhost:3000/api/state | jq '.bigpickle_config.api_key'
+Outputs the stored key string verbatim (currently "sk-pickle-default-key-12345", or any real secret entered in Settings).
+Severity: HIGH
+Recommended minimal code-level repair:
+Move custom LLM keys and ElevenLabs keys strictly to server-side environment variables (process.env.CUSTOM_AI_API_KEY, process.env.ELEVENLABS_API_KEY), remove api_key input/storage from src/App.tsx (localStorage) and db_state.json, and redact bigpickle_config in GET /api/state and POST /api/brain/config to return only { ...cfg, api_key: undefined, has_api_key: Boolean(process.env.CUSTOM_AI_API_KEY) }.
+Possible regression risks:
+Users who previously pasted a custom provider key or ElevenLabs key in the browser UI will need to configure those keys via server environment variables instead. src/App.tsx references to bigpickleConfig.api_key (src/App.tsx:440, 7308–7408) and elevenLabsKey (src/App.tsx:463, 3035) must be updated to read has_api_key status flags rather than raw key strings.
+1.5 Unsafe Brain Import and Unvalidated State Mutation
+Exact source file: server.ts
+Function and line number:
+app.post('/api/brain/import', ...) at server.ts:6065–6085
+Express JSON body limit at server.ts:16 (express.json({ limit: '5mb' }))
+Secondary unvalidated mutation: app.post('/api/thresholds/update', ...) at server.ts:4007–4056 (parses values with parseInt/parseFloat without Number.isFinite or min/max bounds checks, allowing NaN, negative thresholds, or 0)
+Current behavior: POST /api/brain/import only checks truthiness of four fields (if (!model_versions || !current_thresholds || !adaptive_thresholds || !strategies) at server.ts:6068) and then overwrites state.model_versions, state.current_thresholds, state.adaptive_thresholds, state.strategies, and optionally state.signals (server.ts:6072–6077) directly with untrusted request body objects. There is no schema validation, type checking (Array.isArray), element validation, bounds clamping, or key sanitization.
+Reproduction scenario:
+Send POST /api/brain/import with:
+JSON
+{
+  "model_versions": "not-an-array",
+  "current_thresholds": { "min_score": -999, "min_win_probability": 0 },
+  "adaptive_thresholds": {},
+  "strategies": { "polluted": true },
+  "signals": "corrupted"
+}
+Server responds 200 OK, overwrites db_state.json, and immediately crashes subsequent calls to recalculatePerformance(), runLiveScannerCycle(), and GET /api/state with TypeError: state.signals.filter is not a function / state.strategies.map is not a function (persistent Denial of Service across restarts because corrupted state is persisted to disk).
+Severity: HIGH
+Recommended minimal code-level repair:
+Validate the import payload strictly (using zod or explicit runtime validators) before mutating state:
+Verify Array.isArray and max length caps (strategies <= 50, signals <= 500, model_versions <= 50, adaptive_thresholds <= 200).
+Whitelist and clamp every numeric field in current_thresholds (min_score in [1, 10], min_win_probability in [0.4, 0.95], bb_buffer in [0, 1], rsi_zone in [10, 45], execution_latency in [0, 10000], broker_slippage_pips in [0, 50]), rejecting NaN/Infinity.
+Strip unexpected keys (including __proto__, constructor, prototype) when copying objects.
+Apply the same finite-number + bounds guard in POST /api/thresholds/update (server.ts:4017–4022).
+Possible regression risks:
+Legacy exported JSON backups with missing optional fields could be rejected unless schema validation provides safe defaults for optional fields while rejecting structurally malformed payloads.
+1.6 ElevenLabs Voice ID Validation (Outbound URL Path Injection)
+Exact source file: server.ts
+Function and line number: app.post('/api/tts/elevenlabs', ...) at server.ts:6456–6525 — specifically server.ts:6484–6486 (const voiceId = voice_id || ...; fetch(\https://api.elevenlabs.io/v1/text-to-speech/${voiceId}\`, ...)) andserver.ts:6511(raw upstreamerrText` echoed back to client).
+Current behavior: User-supplied voice_id from req.body is interpolated directly into the api.elevenlabs.io URL path without format validation or encodeURIComponent. Furthermore, text length is unconstrained, and any non-200 response body from ElevenLabs is reflected back in the HTTP 500 response (server.ts:6511).
+Reproduction scenario:
+Send POST /api/tts/elevenlabs with:
+JSON
+{
+  "text": "test",
+  "voice_id": "../voices#ignored"
+}
+or "../../v1/user" / "EXAVITQu4vr4xnSDxMaL?output_format=pcm_44100".
+Server sends an authenticated request carrying the server's xi-api-key (process.env.ELEVENLABS_API_KEY) to an unintended ElevenLabs API path and reflects error/response details back to the caller.
+Severity: MEDIUM (escalates to HIGH when server-side ELEVENLABS_API_KEY is configured and auth is absent, because attackers can probe arbitrary authenticated ElevenLabs endpoints and exhaust paid TTS character quotas).
+Recommended minimal code-level repair:
+Validate voiceId strictly against ElevenLabs ID format: if (!/^[A-Za-z0-9]{15,30}$/.test(voiceId)) return res.status(400).json({ error: 'Invalid voice_id format' });.
+Cap text length (e.g., <= 2500 chars) and validate stability/similarity_boost are finite numbers in [0, 1].
+Log errText on the server and return a sanitized generic error message ('TTS provider error') to the client instead of raw errText.
+Possible regression risks:
+None for legitimate ElevenLabs voice IDs (all standard ElevenLabs IDs are 20-character alphanumeric strings like EXAVITQu4vr4xnSDxMaL). Custom voice names (non-IDs) would be rejected as intended.
+1.7 Missing Rate Limiting
+Exact source file: server.ts (and package.json)
+Function and line number: Global Express middleware (server.ts:14–20) and high-cost endpoints:
+POST /api/brain/chat (server.ts:6088) — invokes Gemini / custom LLM
+POST /api/analyst/analyze (server.ts:3923) — invokes Gemini
+POST /api/strategies/create-smart (server.ts:5056) — invokes Gemini + 4-TF KuCoin sweep
+POST /api/strategies/evolve-solo (server.ts:5389) — triggers 60 KuCoin HTTP fetches
+POST /api/strategies/audit (server.ts:5596) — invokes Gemini
+POST /api/tts/elevenlabs (server.ts:6456) — invokes billed ElevenLabs TTS API
+POST /api/scan (server.ts:3302) — triggers multi-exchange fetches + Gemini gate
+Current behavior: Zero rate-limiting middleware exists anywhere in server.ts (express-rate-limit is not installed in package.json). Only isEvolving (server.ts:4153) prevents overlapping general evolution calls; /api/strategies/evolve-solo, /api/brain/chat, /api/analyst/analyze, and /api/tts/elevenlabs have no concurrency lock or per-IP request cap.
+Reproduction scenario:
+Run 50 parallel requests against POST /api/brain/chat or POST /api/strategies/evolve-solo.
+Server dispatches 50 concurrent Gemini calls (burning API quota / triggering 429s) or 50 × 60 = 3,000 upstream KuCoin requests (getting the server IP rate-limited/banned by KuCoin).
+Severity: HIGH
+Recommended minimal code-level repair:
+Install express-rate-limit (or implement a lightweight in-memory sliding-window limiter middleware) with tiered limits:
+Read routes (GET /api/state, /api/market-prices, /api/klines, /api/microstructure): 120 req/min per IP.
+Standard mutations (POST /api/scan, /api/thresholds/*, /api/session/*): 30 req/min per IP.
+Expensive AI/TTS/Backtest routes (/api/brain/chat, /api/analyst/analyze, /api/strategies/evolve*, /api/strategies/create-smart, /api/tts/elevenlabs): 10 req/min per IP + single-flight concurrency lock on evolve-solo.
+Possible regression risks:
+src/App.tsx polls GET /api/state, GET /api/market-prices, and GET /api/microstructure periodically; setting the read-tier limit too low (e.g., < 60 req/min) will cause spurious 429 errors in normal UI usage, especially if multiple browser tabs are open behind a shared NAT IP. Ensure app.set('trust proxy', 1) is configured if running behind a reverse proxy so per-IP keys don't collapse to one proxy IP.
+PRIORITY 2 — DATA INTEGRITY
+2.1 Random 50/50 Trade Settlement Fallback
+Exact source file: server.ts
+Function and line number: resolveSignal(id: number) at server.ts:3460–3551 — specifically lines 3506–3512.
+Current behavior: When both KuCoin and Coinbase price lookups fail (fetchSuccess === false), resolveSignal executes win = Math.random() < 0.5; (server.ts:3508), synthesizes a fake exit price sig.price ± (atr_val * 0.25) (server.ts:3510), marks sig.outcome as permanently "win" or "loss", credits/debits actual_payout, and updates strategy win rate and global performance metrics — irreversibly polluting the trade ledger with coin-flip outcomes.
+Reproduction scenario:
+Have an active pending signal expire while outbound HTTPS to KuCoin and Coinbase experiences a transient timeout or DNS failure.
+sweepExpiredPendingSignals calls resolveSignal(sig.id).
+Both fetches throw; line 3508 flips a coin and permanently writes a synthetic "win" or "loss" into db_state.json, which then feeds recalculatePerformance(), updateStrategyPerformanceFromSignals(), and /api/model/retrain.
+Severity: CRITICAL (for a trading analytics/audit ledger)
+Recommended minimal code-level repair:
+Remove the Math.random() < 0.5 branch entirely. When fetchSuccess === false:
+Leave sig.outcome = "pending", increment a retry counter (sig.settlement_retries = (sig.settlement_retries || 0) + 1), and return early so the existing 5-second sweepExpiredPendingSignals timer retries settlement using fetchHistoricalCloseAtTimestamp(sig.asset, expiryMs) once connectivity recovers.
+After a maximum retry window (e.g., > 20 retries or > 6 hours past expiry), mark sig.outcome = "void" / "unsettled" with actual_payout = 0, and exclude "void" trades from win rate, PnL, and calibration metrics.
+Possible regression risks:
+src/types.ts (TradeSignal['outcome']) and src/App.tsx badges/filters currently expect 'pending' | 'win' | 'loss'; adding 'void' requires minor UI badge handling so unsettled rows display cleanly instead of falling into the loss branch.
+2.2 Synthetic Sine-Wave Backtest Fallback
+Exact source file: server.ts
+Function and line number: runLiveStrategyCandleTest(...) at server.ts:4524–4780 — specifically lines 4586–4596.
+Current behavior: If fetchRealCryptoKlines throws or returns < 30 candles (e.g., during KuCoin 429 rate-limiting triggered by evolveIndividualPineGenomeOmniTf's 60-request burst), the backtester silently synthesizes 85 fake candles using Math.sin(idx * 0.45) * step + Math.cos(idx * 0.2) * step * 0.6 (server.ts:4591) and runs the full strategy backtest on this smooth periodic sine wave — producing artificially high mean-reversion RSI/Bollinger win rates that then get promoted as "winning" strategy evolutions and saved into state.strategies with no warning flag.
+Reproduction scenario:
+Trigger POST /api/strategies/evolve-solo rapidly (or block api.kucoin.com / hit KuCoin rate limits).
+runLiveStrategyCandleTest catches the fetch failure and enters lines 4586–4596.
+RSI/BB mean-reversion triggers cleanly at every sine-wave peak/trough, inflating last_wr and success_score on fake periodic data, and evolveIndividualPineGenomeOmniTf promotes the mutant as an improvement.
+Severity: CRITICAL
+Recommended minimal code-level repair:
+Remove the synthetic sine-wave generator (server.ts:4586–4596).
+Instead: (1) fetch each (pair, timeframe) candle series once per evolution cycle via a shared short-TTL in-memory cache (Map<string, { ts: number; candles: Candle[] }> with 15–30s TTL) to eliminate the 5× redundant KuCoin burst; (2) fall back to Coinbase public candles if KuCoin fails; (3) if real candles < requiredMinimum, skip that pair or throw a typed InsufficientMarketDataError so evolution aborts cleanly rather than promoting a strategy scored on sine waves.
+Possible regression risks:
+In fully offline environments without external internet access, /api/strategies/test and /api/strategies/evolve-solo will return a 503 Service Unavailable error instead of returning fake backtest numbers (which is the correct behavior, but the UI must display the error gracefully).
+2.3 Outcome-Biased Five-Minute Simulation
+Exact source file: server.ts
+Function and line number: app.post('/api/analysis/five-minute', ...) at server.ts:5748–5868 — specifically lines 5785–5796.
+Current behavior: For any signal, the endpoint constructs a 5-step synthetic price walk using const drift = sig.outcome === 'win' ? 0.35 : -0.30; (server.ts:5786) combined with Math.random() (server.ts:5795). Even though the system now already has fetchRealCryptoKlines and computeTradePathForensics (server.ts:3400–3457), this endpoint still fabricates a post-hoc path conditioned on the known final outcome (classic hindsight fabrication) and returns it as a 5-minute trajectory analysis.
+Reproduction scenario:
+Call POST /api/analysis/five-minute with { "signal_id": <resolved_signal_id> } twice in a row.
+Each call returns a completely different fabricated 5-minute price path whose slope is hard-biased upward for winning BUYs (+0.35 drift) and downward for losing BUYs (-0.30 drift).
+Severity: HIGH
+Recommended minimal code-level repair:
+Replace the synthetic drift loop (server.ts:5785–5810) with actual 1-minute KuCoin candles spanning [entryMs, entryMs + 5 * 60_000] (reusing the same KuCoin 1m historical kline lookup used in computeTradePathForensics). If historical 1m candles are unavailable for that timestamp, return { simulated: false, available: false, error: 'Historical 1m candles unavailable for this signal window' } instead of fabricating a biased path.
+Possible regression risks:
+Signals older than KuCoin's 1m retention window (or signals created during offline periods) will no longer produce a chart trajectory unless the 1m candles are snapshotted onto the signal at resolution time.
+2.4 Random Fabricated Win Rates (and Additional Hidden Math.random() Data Leaks)
+Exact source file: server.ts
+Function and line number:
+Primary (from Stage 1): app.post('/api/session/killed-assets/brain-sync', ...) at server.ts:2412–2485 — line 2444: winRate = 0.68 + (Math.random() * 0.12); when total === 0 for a pair.
+Newly uncovered #1: loadStateFromDisk() startup migration at server.ts:1184–1187: s.total_signals_generated = Math.floor(200 + Math.random() * 400); fabricates 200–600 historical signals per strategy whenever the field is missing/falsy.
+Newly uncovered #2: fetchFearAndGreedIndex() at server.ts:1768–1770: const walk = (Math.random() - 0.5) * 8; fabricates a random-walk sentiment value if api.alternative.me fails, and feeds it into computeCalibratedWinProbability (sentimentModulation).
+Current behavior:
+In brain-sync, any crypto asset with zero resolved trades is assigned a fabricated win rate between 68% and 80%, making an untested asset appear high-performing and preventing accurate risk classification.
+On startup migration, strategies with 0 signals are backfilled with random fake counts (200–599), inflating UI credibility.
+On Fear & Greed API outage, sentiment drifts randomly rather than marking the feed stale and holding the last known value with zero modulation.
+Reproduction scenario:
+Clear history (POST /api/history/clear), then invoke POST /api/session/killed-assets/brain-sync.
+Observe server.ts:2444 assign random win rates (68%–80%) to BTC/USDT, ETH/USDT, and SOL/USDT despite total === 0 trades.
+Severity: HIGH
+Recommended minimal code-level repair:
+server.ts:2444: When total === 0, set winRate = null (or 0 with insufficient_data: true) and never auto-promote or fabricate a win rate.
+server.ts:1184–1187: Initialize missing total_signals_generated deterministically from actual ledger count (state.signals.filter(sig => sig.strategy_name === s.name).length, i.e., 0).
+server.ts:1767–1783: On api.alternative.me failure, retain the last fetched value with stale: true (or default neutral 50 with sentimentModulation = 0) instead of random-walking.
+Possible regression risks:
+UI components in src/App.tsx rendering brain-sync asset win rates or strategy total_signals_generated must handle null / 0 gracefully (e.g., displaying "N/A (0 trades)" instead of NaN%).
+2.5 Non-Atomic JSON Persistence (and Sync/Async Write Race)
+Exact source file: server.ts
+Function and line number:
+flushStateToDiskAsync() at server.ts:913–932 (direct await fs.promises.writeFile(DB_FILE, payload, 'utf-8') at server.ts:922)
+saveStateToDisk(immediate: boolean) at server.ts:934–949 (direct fs.writeFileSync(DB_FILE, ...) at server.ts:938)
+Current behavior:
+Both write paths truncate and overwrite db_state.json in place. A crash, OOM kill, or SIGTERM mid-write leaves a truncated/corrupted JSON file, causing loadStateFromDisk() (server.ts:965) to fail JSON.parse and silently wipe all history back to getInitialState().
+If saveStateToDisk(true) is called while flushStateToDiskAsync() has an in-flight fs.promises.writeFile, both write concurrently to the same file descriptor path (db_state.json), creating interleaved/corrupted JSON bytes.
+Reproduction scenario:
+Trigger a rapid burst of state mutations (e.g., POST /api/scan + POST /api/thresholds/update + SIGTERM during flushStateToDiskAsync).
+db_state.json is truncated mid-object; next server restart logs a parse failure and resets the entire state store.
+Severity: HIGH
+Recommended minimal code-level repair:
+Use write-to-temp + fsync + atomic POSIX rename:
+Ts
+const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+const fh = await fs.promises.open(tmpFile, 'w');
+await fh.writeFile(payload, 'utf-8');
+await fh.sync();
+await fh.close();
+await fs.promises.rename(tmpFile, DB_FILE);
+Also keep a single backup copy (db_state.json.bak) before rename, and serialize saveStateToDisk(true) behind isWritingDisk (or make saveStateToDisk(true) use the same temp+rename pattern only during shutdown after cancelling the async timer).
+Possible regression risks:
+Minimal. fs.promises.rename is atomic on POSIX filesystems as long as tmpFile resides in the same directory as DB_FILE (not /tmp). Slightly higher disk I/O due to fsync, already mitigated by the existing 1500ms debounce in saveStateToDisk.
+PRIORITY 3 — QUANTITATIVE RELIABILITY
+3.1 Three-Candle Backtest vs. One-Candle Live Expiry Mismatch
+Exact source file: server.ts
+Function and line number:
+Backtest horizon: runLiveStrategyCandleTest(...) at server.ts:4618 (i < candles.length - 3) and server.ts:4649–4650 (const exitClose = candles[i + 3].close;)
+Live expiry horizon: getExpiryDurationMs(expiry) at server.ts:951–958 and runLiveScannerCycle(...) at server.ts:3215–3216 (resolveDelayMs = getExpiryDurationMs(selectTf))
+Current behavior: The backtester evaluates every signal at i + 3 bars forward (e.g., 45 minutes on 15 min candles, 90 minutes on 30 min candles, 3 hours on 60 min candles), whereas live execution resolves every signal at 1 bar (15 min, 30 min, 60 min). A strategy evolved for 3-bar mean-reversion or momentum drift is deployed live on a 1-bar horizon — completely invalidating the backtest win rate and profit factor as predictors of live performance.
+Reproduction scenario:
+Run POST /api/strategies/test on 15 min timeframe. Inspect server.ts:4650: entry at candles[i].close, exit at candles[i + 3].close (+45m).
+Trigger POST /api/scan with timeframe: "15 min". Inspect expires_at (server.ts:3216): timestamp + 900_000ms (+15m).
+Severity: CRITICAL (quantitative validity)
+Recommended minimal code-level repair:
+Parameterize horizonBars (default 1 to match live 1-bar expiry) in runLiveStrategyCandleTest, evaluating const exitClose = candles[i + horizonBars].close; (and loop bound i < candles.length - horizonBars), and record horizon_bars explicitly in backtest output so backtest and live expiry horizons are guaranteed identical.
+Possible regression risks:
+Moving from 3-bar to 1-bar evaluation will change reported win rates and profit factors for all existing strategies immediately (typically lower trend-following win rates and different optimal RSI/EMA parameters), requiring a fresh baseline re-evaluation of the strategy pool.
+3.2 Insufficient Historical Candles
+Exact source file: server.ts
+Function and line number: runLiveStrategyCandleTest(...) at server.ts:4575 (candles = klinesData.candles.slice(-110);) and server.ts:4616–4618 (lookback = Math.max(rsiPeriod + 2, bbPeriod, emaSlowLen, 22)).
+Current behavior: Even though KuCoin's /api/v1/market/candles endpoint returns up to 1,500 bars per request, runLiveStrategyCandleTest hard-slices to the last 110 candles. Subtracting indicator warmup (lookback up to 55 bars for ema_slow or 34 for bb_period) and the tail (-3), only 52 to 85 bars remain per pair. On 1 min candles that is under 1.5 hours of data; on 15 min candles it is under 1 day — far below statistical significance (often yielding < 10 total trades per strategy).
+Reproduction scenario:
+Inspect server.ts:4575 and run POST /api/strategies/test on a strategy with ema_slow = 50.
+Warmup consumes bars 0..49, tail removes 107..109, leaving only 57 evaluable bars per pair across a single market regime.
+Severity: HIGH
+Recommended minimal code-level repair:
+Request >= 500–1000 candles from KuCoin (passing explicit startAt/endAt if needed, cached per (pair, tf) for 30s) and remove .slice(-110) in favor of .slice(-600) (or full returned window up to 1000 bars), enforcing a minimum trade sample threshold (e.g., >= 30 closed backtest trades) before marking a backtest statistically valid.
+Possible regression risks:
+Increasing candle count from 110 to 600–1000 increases CPU time inside runLiveStrategyCandleTest by ~5–8× (still < 50ms per strategy in Node.js once candle fetches are cached/deduplicated instead of re-fetched 5×).
+3.3 No Walk-Forward Validation
+Exact source file: server.ts
+Function and line number:
+runLiveStrategyCandleTest(...) at server.ts:4524–4780 (single-pass loop server.ts:4618–4668)
+evolveIndividualPineGenomeOmniTf(...) at server.ts:4834–4965 (ranks candidates by single in-sample success_score at server.ts:4936–4951)
+runIntellectGuidedEvolutionStep(...) at server.ts:4154–4410
+Current behavior: All parameter tuning, timeframe selection, and promotion decisions evaluate and rank on 100% in-sample data with zero chronological train/test split, zero rolling walk-forward folds, and zero out-of-sample (OOS) degradation check.
+Reproduction scenario:
+Run POST /api/strategies/evolve-solo.
+All 5 genomes × 4 timeframes are evaluated on the exact same candle window; whichever genome happens to fit noise in that single window is immediately promoted (bestMutantScore > baseScore at server.ts:4951) with no OOS check.
+Severity: HIGH
+Recommended minimal code-level repair:
+Split the historical candle window chronologically inside runLiveStrategyCandleTest into rolling/anchored walk-forward folds (minimum: 70% in-sample / 30% strictly chronological out-of-sample, or 3 rolling folds with an embargo gap of horizonBars bars between train and test).
+Return both in_sample and out_of_sample metrics (oos_wr, oos_pf, oos_trades), and gate promotion in evolveIndividualPineGenomeOmniTf strictly on out-of-sample performance beating the incumbent with minimum OOS trade count.
+Possible regression risks:
+Requires fixing 3.2 (larger candle window) first; splitting 110 candles into 70/30 leaves only ~25 OOS bars (too few trades). Once candle history is expanded to >= 600 bars, 30% OOS provides ~180 bars per pair (~540 bars across BTC/ETH/SOL).
+3.4 Missing Trading Fees and Slippage (Despite Stored Config Parameters)
+Exact source file: server.ts (and db_state.json)
+Function and line number:
+Backtest PnL/outcome: runLiveStrategyCandleTest(...) at server.ts:4650–4663 (raw exitClose > curClose with zero spread/fee/slippage deduction)
+Live settlement: resolveSignal(...) at server.ts:3502, 3528–3530 (raw finalPrice > sig.price, fixed binaryPayoutRatio = 0.88, zero fee/spread/slippage adjustment)
+Dead config parameters: POST /api/thresholds/update at server.ts:4008, 4021–4022 stores execution_latency (350ms) and broker_slippage_pips (0.4) in state.current_thresholds and db_state.json, but neither variable is ever read in backtesting or settlement.
+Current behavior: Every micro-tick move (+$0.01 on $90,000 BTC = 0.00001%) counts as a full win (+0.88R) in both backtesting and live settlement. Neither exchange taker fees (typically 0.05%–0.10% per side on spot/perps), live bid-ask spread (already fetched by fetchLiveMicrostructureSnapshot!), nor slippage is deducted from entry/exit prices.
+Reproduction scenario:
+Set broker_slippage_pips: 50 via POST /api/thresholds/update.
+Run POST /api/strategies/test and settle a signal — results are 100% unchanged because broker_slippage_pips is unused anywhere in execution or evaluation logic.
+Severity: HIGH
+Recommended minimal code-level repair:
+Apply explicit round-trip execution friction (feeBps + slippageBps, e.g., default 10 bps round-trip or derived from broker_slippage_pips + live spread) to both runLiveStrategyCandleTest and resolveSignal:
+For BUY: effectiveEntry = entry * (1 + halfCost), effectiveExit = exit * (1 - halfCost); win = effectiveExit > effectiveEntry.
+For SELL: effectiveEntry = entry * (1 - halfCost), effectiveExit = exit * (1 + halfCost); win = effectiveExit < effectiveEntry.
+Report both gross and net expectancy/profit factor.
+Possible regression risks:
+Short-timeframe (1 min) strategies will see a sharp, realistic drop in net win rate and profit factor because 1-minute crypto moves are frequently smaller than round-trip fees + spread.
+3.5 Uncalibrated Probability Formula
+Exact source file: server.ts
+Function and line number:
+Probability heuristic: computeCalibratedWinProbability(...) at server.ts:2704–2730
+"Retrain" route: app.post('/api/model/retrain', ...) at server.ts:4059–4150
+Current behavior:
+Despite the comment "Empirical Bayesian/Logistic ML Win Probability Calibrator" (server.ts:2703), computeCalibratedWinProbability is a fixed-coefficient linear heuristic (historicalBase * 0.45 + stratPrior * 0.55 + ((score - 5.5)/4.5) * 0.17 + sentimentAdj + microAdj - contraTotal * 0.075, hard-clamped to [0.38, 0.86]). No logistic sigmoid (1 / (1 + exp(-z))) is computed and no parameters are ever learned from data.
+POST /api/model/retrain (server.ts:4059–4150) computes descriptive classification counts (TP/FP/TN/FN, accuracy, F1, pairwise ROC-AUC) on historical signals and increments version, but never updates any model weights, logistic coefficients, or calibration mapping (Platt scaling / isotonic regression), and never computes calibration error (Brier score or Expected Calibration Error / ECE).
+Reproduction scenario:
+Call POST /api/model/retrain when closed trades have a 35% realized win rate at predicted win_probability = 0.78.
+A new ModelVersion record is pushed to state.model_versions, but calling computeCalibratedWinProbability with identical inputs produces the exact same uncalibrated probability (modulo minor Laplace shift in historicalBase), because zero model parameters were updated.
+Severity: HIGH
+Recommended minimal code-level repair:
+Fit a real 2-parameter Platt / logistic calibration layer (p = sigmoid(a * rawScore + b)) via regularized gradient descent (L2 penalty) inside POST /api/model/retrain on chronologically split closed trades (requiring >= 30 closed trades before overriding the prior), persist { a, b, brier_score, ece } in state.model_versions[0], and evaluate sigmoid(a * rawScore + b) inside computeCalibratedWinProbability.
+Rename UI/code labels honestly when sample size < 30 ("Heuristic Prior (Insufficient Calibration Samples)").
+Possible regression risks:
+With small sample sizes (< 30 closed trades), unconstrained Platt scaling can overfit or invert slope a < 0. Enforce a > 0, L2 regularization, and minimum sample threshold before activating fitted coefficients.
+3.6 Strategy Evolution Overfitting
+Exact source file: server.ts
+Function and line number:
+Solo tournament: evolveIndividualPineGenomeOmniTf(...) at server.ts:4834–4965 (tests 5 genomes × 4 timeframes = 20 configurations on the same 110 in-sample candles at server.ts:4929–4932, then picks argmax at server.ts:4934–4951)
+Pool auto-evolution: runIntellectGuidedEvolutionStep(...) at server.ts:4154–4410 (can be triggered continuously via /api/strategies/auto-evolve at server.ts:4432 and after resolved trades at server.ts:3554)
+Current behavior: Repeatedly testing 20 parameter/timeframe combinations on the same short 110-bar window and promoting any mutant where bestMutantScore > baseScore (even by +0.1 points with zero statistical significance margin or multiple-testing penalty) guarantees data-snooping / selection bias. Over multiple generations, parameters drift to fit recent price noise rather than durable market edge.
+Reproduction scenario:
+Run POST /api/strategies/evolve-solo 5 times sequentially on the same rolling market window.
+Each generation searches 4 additional mutants × 4 timeframes (20 trials per gen = 100 trials over 5 gens) against ~60–85 bars without walk-forward validation, significance hurdle, or trade-count minimum, causing monotonically rising in-sample success_score that fails out-of-sample.
+Severity: HIGH
+Recommended minimal code-level repair:
+Require walk-forward OOS evaluation (from 3.3) on >= 600 candles (from 3.2) with fee/slippage friction (from 3.4).
+Replace bestMutantScore > baseScore (server.ts:4951) with a statistically meaningful promotion hurdle:
+Minimum OOS trade count (oosTrades >= 25),
+Minimum improvement delta (bestMutantOosScore >= baseOosScore + 3.0),
+Deflated / complexity-penalized score accounting for number of trials evaluated,
+Cooldown period on auto-evolution (e.g., evolve at most once per N new closed live trades, not every 45 seconds on identical candles).
+Possible regression risks:
+Strategies will promote far less frequently (most evolution runs will legitimately return "Incumbent Defended"), which is quantitatively healthy but may appear "less active" in the Evolution UI unless the UI displays OOS score deltas and rejection reasons clearly.
+FINAL OUTPUT
+A. Verified Vulnerabilities
+ID	Vulnerability	Location	Severity	Status
+SEC-1	Missing API authentication on all 32 /api/* routes	server.ts:14–16, 1810–6456	CRITICAL	Verified
+SEC-2	Arbitrary SSRF & SOCKS5 proxy tunneling via callCustomAPI + /api/brain/config	server.ts:1500–1580, 6424–6436	CRITICAL	Verified
+SEC-3	Wildcard CORS (Access-Control-Allow-Origin: *) on all routes	server.ts:15	HIGH	Verified
+SEC-4	Plaintext API key leak in GET /api/state, POST /api/brain/config, db_state.json, plus client localStorage ElevenLabs key	server.ts:2044–2061, 6445, 6458; src/App.tsx:463, 3035	HIGH	Verified
+SEC-5	Unvalidated brain import & threshold mutation (crash/DoS & state corruption)	server.ts:6065–6085, 4007–4056	HIGH	Verified
+SEC-6	Zero rate limiting on expensive AI, TTS, and 60-call exchange endpoints	server.ts:14–20, 3923, 5056, 5389, 6088, 6456	HIGH	Verified
+SEC-7	Unvalidated voice_id URL path injection + raw error reflection in ElevenLabs proxy	server.ts:6484–6486, 6511	MEDIUM	Verified
+B. Verified Quantitative & Data Integrity Defects
+ID	Defect	Location	Severity	Status
+DI-1	Random 50/50 trade settlement coin-flip fallback corrupting ledger	server.ts:3506–3512	CRITICAL	Verified
+DI-2	Silent synthetic sine-wave candle fallback in live backtester	server.ts:4586–4596	CRITICAL	Verified
+DI-3	Outcome-biased random-walk 5-minute trajectory fabrication	server.ts:5748–5810	HIGH	Verified
+DI-4	Random fabricated win rates (68–80%), random migration trade counts (200–600), and random-walk F&G fallback	server.ts:2444, 1185, 1769	HIGH	Verified (+2 newly found)
+DI-5	Non-atomic direct JSON file writes + sync/async flush race	server.ts:913–949	HIGH	Verified
+QR-1	3-candle backtest horizon (i+3) vs. 1-candle live expiry (getExpiryDurationMs) mismatch	server.ts:4649–4650 vs server.ts:951–958, 3215–3216	CRITICAL	Verified
+QR-2	Insufficient history (110 candles; ~52–85 evaluable bars after warmup)	server.ts:4575, 4616–4618	HIGH	Verified
+QR-3	Zero chronological train/test or walk-forward out-of-sample validation	server.ts:4618–4668, 4929–4955	HIGH	Verified
+QR-4	Zero fees, spread, or slippage modeled (broker_slippage_pips & execution_latency stored but unused)	server.ts:4650–4663, 3502, 4008–4022	HIGH	Verified
+QR-5	Fixed-weight heuristic probability formula; /api/model/retrain fits zero parameters and omits Brier/ECE	server.ts:2704–2730, 4059–4150	HIGH	Verified
+QR-6	Multiple-testing overfitting in 20-config in-sample tournament (bestMutantScore > baseScore with no hurdle)	server.ts:4834–4965, 4154–4410	HIGH	Verified
+C. Previous Audit Claims That Were Incorrect, Imprecise, or Incomplete
+False Positive / Overstated Severity — Log Cap Mismatch (120 vs 100):
+Stage 1 claim: Flagged pruneStateForPersistence() slicing logs to 120 (server.ts:909) while logMessage() slices to 100 (server.ts:1409) as a Critical/Bug issue.
+Verified truth: Not a bug (LOW / benign defense-in-depth). logMessage() keeps logs <= 100, and pruneStateForPersistence() merely enforces a safe ceiling of 120 for routes that push directly to state.logs (e.g., server.ts:2471, 4047).
+Imprecise Claim — "Zero Validation on /api/brain/config":
+Stage 1 claim: Implied /api/brain/config had no input validation.
+Verified truth: POST /api/brain/config (server.ts:6408–6422) does strictly validate ai_provider ('gemini' | 'bigpickle') and validates preferred_gemini_model against an explicit allowedModels allowlist. The gap is specifically inside the bigpickle_config block (server.ts:6424–6436), where api_endpoint, socks5_host, and socks5_port are unvalidated.
+Imprecise Claim — "60 Simultaneous KuCoin Requests in One Burst":
+Stage 1 claim: Described evolveIndividualPineGenomeOmniTf as firing 60 concurrent HTTP requests simultaneously.
+Verified truth: runLiveStrategyCandleTest iterates pairs sequentially (for (const pair of pairs) at server.ts:4567), while 5 genomes × 4 timeframes run concurrently via Promise.all (server.ts:4787, 4929). So it fires 20 concurrent requests × 3 sequential waves = 60 total requests (still 5× redundant because the same 12 (pair, tf) series are re-fetched for every genome, causing unnecessary latency and 429 risk).
+Line Number Drift:
+Several Stage 1 line numbers had shifted relative to the current 6,674-line server.ts (for example, GET /api/state is at 2044, computeCalibratedWinProbability is at 2704, POST /api/scan is at 3302, resolveSignal is at 3460, runLiveStrategyCandleTest is at 4524, evolveIndividualPineGenomeOmniTf is at 4834). All line numbers in this Stage 2 report are freshly verified against disk.
+Missed Findings in Stage 1 (Uncovered in Stage 2):
+Client-side localStorage ElevenLabs API key: src/App.tsx:463, 3035 persists user ElevenLabs keys in localStorage (hermes_elevenlabs_key) and sends them in request bodies.
+Two additional Math.random() data-integrity leaks: server.ts:1185 (fabricating 200–599 total_signals_generated on startup migration) and server.ts:1769 (random-walk Fear & Greed fallback feeding probability modulation).
+Dead risk config fields: execution_latency and broker_slippage_pips are editable via POST /api/thresholds/update (server.ts:4008–4022) and saved in db_state.json, yet completely ignored by both backtesting and settlement.
+Missing Number.isFinite / bounds validation in POST /api/thresholds/update (server.ts:4017–4022), which permits NaN injection into state.current_thresholds.
+D. Prioritized Minimal-Diff Repair Plan
+Phase	Priority	Fixes Included	Engineering Rationale
+Phase 1: Security Perimeter & Secret Hygiene	P0 (Immediate)	SEC-2 (SSRF/SOCKS5 block + HTTPS allowlist + private-IP DNS guard), SEC-4 (redact api_key from /api/state & /api/brain/config, move secrets to process.env, remove localStorage key), SEC-7 (voice_id regex + text cap + generic error), SEC-3 (explicit CORS origin allowlist)	Eliminates immediate remote exploitation, credential leakage, and cloud metadata access with minimal UI impact.
+Phase 2: Auth, Validation & Rate Limiting	P0/P1	SEC-1 (Bearer/session auth middleware on /api/* + login gate in src/App.tsx), SEC-5 (Zod/runtime schema validation on /api/brain/import and /api/thresholds/update), SEC-6 (tiered rate limiter + evolve-solo concurrency lock)	Closes unauthenticated state destruction, malformed-payload DoS, and API billing exhaustion.
+Phase 3: Data Integrity & Atomic Persistence	P1	DI-5 (temp-file + fsync + atomic rename + .bak recovery + single write queue), DI-1 (remove 50/50 coin-flip; retry then "void"), DI-2 (remove sine-wave fallback + add 30s candle cache), DI-4 (remove all 3 remaining Math.random() data leaks), DI-3 (real 1m candles for /api/analysis/five-minute)	Guarantees every number in the ledger and disk store is real, reproducible, and crash-safe before calibrating quant models.
+Phase 4: Quantitative Engine Alignment	P2	QR-1 (align backtest horizonBars = 1 with live expiry), QR-2 (fetch >= 600 candles, cached), QR-4 (wire fees + spread + broker_slippage_pips into backtest & settlement), QR-3 & QR-6 (70/30 chronological walk-forward split + OOS promotion hurdle + evolution cooldown), QR-5 (Platt logistic calibrator + Brier/ECE in /api/model/retrain)	Ensures backtest metrics, probability estimates, and strategy promotions reflect live trading reality.
+E. Dependencies and Tests Required
+Minimal New Dependencies (only when approved for implementation):
+zod — strict schema validation for POST /api/brain/import, POST /api/thresholds/update, POST /api/brain/config, and POST /api/tts/elevenlabs.
+express-rate-limit — tiered per-IP rate limiting across read, write, and AI/TTS routes.
+(Dev/Test only) vitest and supertest (plus @types/supertest) — automated unit and HTTP integration testing.
+(Optional cleanup) Remove socks-proxy-agent from package.json once client-configured SOCKS5 proxying is eliminated.
+Required Test Suite (must pass before deployment):
+Security Unit & Integration Tests:
+Unauthenticated requests to every mutating /api/* route return 401.
+Disallowed Origin header receives no Access-Control-Allow-Origin header.
+SSRF test cases (http://169.254.169.254, http://127.0.0.1:3000, http://[::1], http://10.0.0.1, DNS rebinding to RFC1918) are rejected with 400 in both /api/brain/config and callCustomAPI.
+GET /api/state never contains api_key or any secret string.
+POST /api/brain/import rejects non-arrays, NaN thresholds, prototype pollution keys (__proto__), and oversized arrays with 400, leaving state untouched.
+POST /api/tts/elevenlabs rejects ../voices, query strings, and oversized text with 400.
+Bursting POST /api/brain/chat beyond threshold returns 429.
+Data Integrity Tests:
+resolveSignal with mocked KuCoin + Coinbase outage keeps outcome "pending" (never flips coin), settles cleanly on retry via historical 1m close, and marks "void" after retry cap.
+runLiveStrategyCandleTest with mocked exchange failure throws InsufficientMarketDataError (never returns synthetic sine-wave metrics).
+Concurrent saveStateToDisk(false) + saveStateToDisk(true) produces valid JSON on disk via atomic rename without corruption.
+brain-sync with 0 trades never produces random 68–80% win rates.
+Quantitative Correctness Tests:
+Deterministic fixture candles verify horizonBars = 1 matches getExpiryDurationMs (1-bar entry-to-exit).
+Non-zero fee/slippage strictly reduces net PnL vs gross PnL on marginal trades.
+Walk-forward split guarantees zero overlap between train and OOS indices (trainEnd + horizonBars <= oosStart).
+Platt calibrator decreases Brier score on synthetic miscalibrated trade fixtures and refuses to fit when < 30 closed trades exist.
+F. Files That Would Need Modification
+File	Scope of Planned Changes (Not Yet Applied)
+server.ts	Add auth middleware, CORS allowlist, rate limiters, SSRF/DNS validator, Zod request validators, voice_id regex, secret redaction in /api/state & /api/brain/config, atomic disk persistence (tmp + fsync + rename), removal of all Math.random() fallbacks/sine-wave backtest, candle cache, horizonBars = 1, >= 600 candles, fee/slippage accounting, walk-forward OOS gate, and Platt calibration in /api/model/retrain.
+src/types.ts	Add 'void' to TradeSignal['outcome'], optional settlement_retries, has_api_key flag on BigPickleConfig (removing plaintext api_key), and OOS backtest / calibration (brier_score, ece, oos_wr, oos_pf) fields.
+src/utils/api.ts	Support attaching in-memory Authorization: Bearer header and cleanly handling 401 / 429 / 503 responses.
+src/App.tsx	Add lightweight session auth prompt (when auth enabled), remove localStorage ElevenLabs key storage & raw api_key rendering, display 'void' settlement badges, "N/A (0 trades)" states, and OOS vs In-Sample backtest metrics.
+.env.example	Document HERMES_ADMIN_PASSCODE, ALLOWED_ORIGINS, ALLOWED_CUSTOM_AI_HOSTS, CUSTOM_AI_API_KEY, and ELEVENLABS_API_KEY (empty placeholders only).
+package.json	Add zod, express-rate-limit (and vitest/supertest for tests); optionally remove socks-proxy-agent.
+db_state.json (runtime data migration)	Strip legacy plaintext bigpickle_config.api_key on startup migration without erasing legitimate signal history.
+G. Safe Deployment and Rollback Plan
+Pre-Deployment Backup & Baseline Snapshot:
+Snapshot current db_state.json to an immutable timestamped backup (db_state.pre-hardening.backup.json) before deploying any phase.
+Tag the current clean git commit (pre-stage2-hardening) so code rollback is a single revert.
+Staged Rollout (4 Incremental Commits / PRs):
+Stage 1 (Zero-Breaking Security & Persistence): Deploy SSRF guard, voice_id validation, secret redaction, Zod import/threshold validation, rate limiting, and atomic JSON persistence (db_state.json.bak auto-created). Verify npm run lint, npm run build, and live UI polling (GET /api/state, POST /api/scan) with zero 4xx/5xx regressions.
+Stage 2 (Auth & CORS Lock-Down): Configure ALLOWED_ORIGINS and HERMES_ADMIN_PASSCODE in server environment, then enable auth middleware + frontend in-memory Bearer token flow. Verify existing UI workflows authenticate cleanly and unauthenticated curl returns 401.
+Stage 3 (Data Integrity Cleanup): Deploy removal of 50/50 settlement fallback, sine-wave backtest fallback, biased 5m walk, and random win-rate/migration leaks. Monitor logs for 24h to ensure KuCoin/Coinbase candle caching eliminates 429s and pending signals settle cleanly.
+Stage 4 (Quantitative Engine Upgrade): Deploy 1-bar horizon alignment, 600-candle walk-forward OOS validation, fee/slippage deduction, and Platt calibration. Tag strategies evaluated under the legacy 3-bar/110-candle engine as legacy_uncalibrated: true so operators can clearly distinguish pre-fix vs post-fix performance metrics.
+Rollback Procedure:
+Code rollback: Revert to the previous tagged commit (git checkout <tag> or platform revision rollback) and rebuild (npm run build).
+State rollback: Because Phase 3/4 changes are additive on db_state.json fields (oos_wr, brier_score, settlement_retries), older server revisions remain forward-compatible with existing db_state.json; if a full state rollback is required, stop the server, restore db_state.pre-hardening.backup.json to db_state.json, and restart.
+Secret rotation: Immediately rotate any real API keys that were previously stored in db_state.json (bigpickle_config.api_key) or browser localStorage (hermes_elevenlabs_key), as those values must be considered exposed prior to Phase 1 remediation.
+HERMES QUANT SUITE — STAGE 3
+Controlled Security Hardening
+You have completed the Stage 2 read-only technical investigation. Use its verified findings as the source of truth.
+Your task is to prepare the first controlled security-hardening implementation.
+Rules
+Preserve the existing architecture and working functionality.
+Use minimal, targeted code changes.
+Do not rewrite the application or replace its trading engine.
+Do not introduce live exchange execution.
+Do not expose, print, or request API keys or credentials.
+Back up existing application state before any migration.
+Never silently delete historical trading data.
+Do not claim a fix is complete without tests.
+Scope
+Address these verified findings:
+SEC-1: API authentication.
+SEC-2: SSRF protection and removal of client-configurable SOCKS5 tunneling.
+SEC-3: Explicit CORS origin allowlist.
+SEC-4: API key redaction and server-side secret handling.
+SEC-5: Strict validation of brain imports and threshold updates.
+SEC-6: Rate limiting and expensive-operation concurrency protection.
+SEC-7: ElevenLabs voice ID and request validation.
+Required approach
+Step 1 — Inspect
+Reopen the current source files and verify that the reported vulnerable code still exists. Identify dependencies, frontend request flows, background jobs and deployment assumptions.
+Step 2 — Design
+Produce an exact file-by-file patch plan. Explain dependencies between authentication, CORS, frontend API requests and environment configuration.
+Step 3 — Protect compatibility
+Identify every frontend feature that could break when authentication or secret redaction is introduced. Preserve existing user data and normal application workflows.
+Step 4 — Test
+Specify automated tests for authentication, CORS, SSRF rejection, secret redaction, malformed imports, rate limiting and voice ID validation.
+Step 5 — Approval
+Do not modify files yet. Return the implementation plan, exact proposed changes, migration requirements, test plan and rollback strategy. Wait for my approval before applying changes.
+Acceptance criteria
+No unauthenticated access to protected API routes.
+No secrets returned through API responses.
+No arbitrary internal-network requests through custom AI configuration.
+Invalid imports cannot corrupt application state.
+Expensive endpoints have appropriate rate limits.
+Existing dashboard functionality remains operational.
+No live trading or exchange order execution is introduced.
+Return a concise implementation proposal with exact file names and functions to be changed.
+Gemini 4 Neon
+Ran for 11m 40s
+
+Action history
+Hermes Quant Suite — Stage 3 Controlled Security Hardening Proposal
+Status: Read-Only Inspection & Design Complete — Zero files modified. Awaiting approval before applying changes.
+Scope: SEC-1 through SEC-7 only. Trading logic, strategy evolution math, and exchange data feeds remain unchanged; no live order execution is introduced.
+Step 1 — Inspection Verification (Live Source Confirmed)
+All 7 Stage 2 findings were re-verified directly in the current codebase:
+ID	Verified Vulnerable Location	Current Confirmed State
+SEC-1	server.ts:12–16, all 32 /api/* routes (1810–6456)	No auth middleware on any route.
+SEC-2	server.ts:8, 1500–1590 (callCustomAPI), 6135–6164, 6297–6334, 6424–6436; src/App.tsx:7365–7442	Legacy url.parse(endpoint) allows http:/https: to arbitrary internal/metadata IPs; SocksProxyAgent opens arbitrary client-specified socks5://host:port.
+SEC-3	server.ts:15 (app.use(cors()))	Wildcard Access-Control-Allow-Origin: * across all routes.
+SEC-4	server.ts:2044–2061 (GET /api/state), 6445 (POST /api/brain/config), 6458–6464 (POST /api/tts/elevenlabs), db_state.json; src/App.tsx:462–464, 712, 3031–3037	GET /api/state & POST /api/brain/config return plaintext bigpickle_config.api_key; src/App.tsx persists ElevenLabs key in localStorage (hermes_elevenlabs_key) and posts api_key in request body.
+SEC-5	server.ts:6065–6085 (POST /api/brain/import), 4007–4056 (POST /api/thresholds/update)	Truthiness-only check on brain import overwrites state.* directly; parseInt/parseFloat in threshold updates allows NaN and out-of-range values.
+SEC-6	server.ts:14–20, 3923, 5056, 5389, 5596, 6088, 6456	Zero rate limiting; POST /api/strategies/evolve-solo and AI/TTS routes lack concurrency guards (only isEvolving guards general pool evolution).
+SEC-7	server.ts:6456–6525 (POST /api/tts/elevenlabs)	Unvalidated voice_id interpolated into https://api.elevenlabs.io/v1/text-to-speech/${voiceId}; unconstrained text length; raw errText echoed in response (6511).
+Frontend Request Flows & Runtime Assumptions Verified:
+API callers: src/App.tsx, src/components/LiveMarketTickerTape.tsx (/api/market-prices), and src/components/LiveQuantChart.tsx (/api/klines) route through safeFetchJson in src/utils/api.ts, except speakFemaleVoiceAlert (src/App.tsx:706), which calls raw fetch('/api/tts/elevenlabs') directly.
+Background jobs: Server timers (sweepExpiredPendingSignals, refreshAllMicrostructure, cleanupAndRebenchmarkLegacyPool, AI Analyst boot sync at server.ts:6633–6670) invoke internal functions directly (not HTTP), so adding HTTP auth middleware will not break background loops.
+Deployment model: Single Express server on port 3000 serving Vite middleware in dev and dist/ static assets in production (server.ts:6614–6630).
+Step 2 — Exact File-by-File Patch Plan
+1. New Module: src/server/security.ts (dedicated, unit-testable security utilities)
+createSessionManager() (SEC-1):
+Supports process.env.HERMES_ADMIN_PASSCODE (takes precedence whenever set) OR a one-time first-run admin setup hash (scrypt + 16-byte salt stored only in server-side db_state.json, never returned via API).
+Issues cryptographically random 32-byte Bearer tokens held in server memory with sliding TTL (12h) and constant-time comparison (crypto.timingSafeEqual).
+Exports requireAuth Express middleware returning 401 on missing/invalid/expired tokens for all protected /api/* routes.
+buildCorsOptions() (SEC-3):
+Parses comma-separated process.env.ALLOWED_ORIGINS. Allows same-origin requests (!origin) and explicitly listed origins (including dev/preview host when matching request Host / X-Forwarded-Host); denies all other origins (no wildcard *). Restricts methods to GET, POST and headers to Content-Type, Authorization.
+validateExternalAiEndpoint(rawUrl: string) (SEC-2):
+Parses via new URL(rawUrl); enforces https: only (no http:, no embedded credentials).
+Enforces explicit hostname allowlist via process.env.ALLOWED_CUSTOM_AI_HOSTS (defaulting to api.bigpickle.ai only).
+Performs dns.promises.lookup(hostname, { all: true }) and rejects any IPv4/IPv6 loopback (127.0.0.0/8, ::1), RFC1918 private (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local/metadata (169.254.0.0/16, fe80::/10), CGNAT (100.64.0.0/10), or unique-local (fc00::/7) address.
+Zod Schemas & Sanitizers (SEC-5, SEC-7):
+BrainImportSchema: validates model_versions (array, max 50), current_thresholds (finite bounded numbers), adaptive_thresholds (array, max 200), strategies (array, max 60); uses .strict() / explicit field pickers so __proto__/constructor/prototype keys are stripped.
+ThresholdUpdateSchema: enforces finite clamped bounds (min_score 1–10, min_win_probability 0.40–0.95, bb_buffer 0–1, rsi_zone 10–45, execution_latency 0–10000, broker_slippage_pips 0–50).
+BrainConfigSchema: validates ai_provider, preferred_gemini_model, and sanitized bigpickle_config (endpoint, model only — rejects/ignores use_socks5, socks5_host, socks5_port, api_key).
+ElevenLabsTtsSchema: validates text (string, 1..2500 chars) and voice_id (/^[A-Za-z0-9]{15,30}$/).
+sanitizeBigPickleConfig(cfg) & sanitizeStateForApi(state) (SEC-4):
+Strips api_key, socks5_host, socks5_port, use_socks5, and auth_credential hash before any API serialization, exposing only { endpoint, model, has_api_key: Boolean(process.env.CUSTOM_AI_API_KEY) } and { elevenlabs_configured: Boolean(process.env.ELEVENLABS_API_KEY) }.
+2. Modify server.ts
+Imports & Middleware (server.ts:1–20):
+Remove import { SocksProxyAgent } from 'socks-proxy-agent' and legacy import url from 'url'.
+Add app.set('trust proxy', 1) so per-IP rate limiting works accurately behind reverse proxies.
+Replace app.use(cors()) with app.use(cors(buildCorsOptions())).
+Mount auth endpoints before requireAuth:
+GET /api/auth/status (returns { initialized, authenticated, envManaged })
+POST /api/auth/setup (one-time first-run passcode claim when HERMES_ADMIN_PASSCODE is unset and no hash saved; rate-limited to 5 req / 15 min)
+POST /api/auth/login (verifies passcode, returns Bearer token; rate-limited to 10 req / 15 min)
+POST /api/auth/logout (invalidates active Bearer token)
+Mount requireAuth on /api so all remaining 32 /api/* routes require a valid Bearer token.
+Mount tiered express-rate-limit middleware (SEC-6):
+Read tier (GET /api/state, /api/market-prices, /api/klines, /api/microstructure): 120 req/min.
+Mutation tier (POST /api/scan, /api/thresholds/*, /api/session/*, /api/signals/*, /api/brain/import, /api/brain/config): 30 req/min.
+Expensive AI/TTS/Evolution tier (POST /api/brain/chat, /api/analyst/analyze, /api/strategies/evolve*, /api/strategies/create-smart, /api/strategies/audit, /api/tts/elevenlabs): 10 req/min.
+loadStateFromDisk() (server.ts:961):
+One-time non-destructive backup & scrub: if db_state.json contains legacy bigpickle_config.api_key or socks5_*, copy db_state.json to db_state.pre-sec-hardening.<timestamp>.backup.json first, then remove those legacy fields from memory and persist without touching signals, strategies, trade_insights, or model_versions.
+callCustomAPI(...) (server.ts:1500–1590):
+Remove SOCKS5 parameters and SocksProxyAgent usage.
+Call await validateExternalAiEndpoint(endpoint) before opening the https.request, bind to the validated IP (or validated hostname with https only), disable redirects, cap response buffer size (<= 1MB), and read API key strictly from process.env.CUSTOM_AI_API_KEY.
+GET /api/state (server.ts:2044–2061):
+Return sanitizeStateForApi(state) (never exposes api_key, socks5_*, or auth_credential).
+POST /api/thresholds/update (server.ts:4007–4056):
+Validate body with ThresholdUpdateSchema; return 400 with field error details on invalid/NaN inputs.
+POST /api/strategies/evolve-solo (server.ts:5389) & POST /api/strategies/create-smart (server.ts:5056):
+Add in-flight concurrency locks (isSoloEvolving, isCreatingSmartStrategy) returning 429 if an identical expensive job is already executing.
+POST /api/brain/import (server.ts:6065–6085):
+Validate with BrainImportSchema; reject malformed payloads with 400 before touching state.
+POST /api/brain/chat (server.ts:6135–6175) & POST /api/brain/feed-intelligence (server.ts:6297–6334):
+Update callCustomAPI invocations to use validated cfg.endpoint + process.env.CUSTOM_AI_API_KEY only (no SOCKS5 args, no echoing internal host/proxy diagnostics).
+POST /api/brain/config (server.ts:6403–6453):
+Validate with BrainConfigSchema + await validateExternalAiEndpoint(...) whenever bigpickle_config.endpoint is supplied; return sanitizeBigPickleConfig(state.bigpickle_config).
+POST /api/tts/elevenlabs (server.ts:6456–6525):
+Validate with ElevenLabsTtsSchema (reject invalid voice_id or text > 2500 chars with 400).
+Read process.env.ELEVENLABS_API_KEY exclusively (ignore any client-sent api_key).
+Log upstream errText server-side only; return generic { fallback: true, error: 'ELEVENLABS_ERROR', message: 'TTS provider unavailable. Falling back to Browser Web Speech.' }.
+Export for Testing (server.ts:6673):
+Export { app } and guard serveApp() with if (process.env.NODE_ENV !== 'test') serveApp(); so vitest + supertest can test the real Express app cleanly.
+3. Modify src/utils/api.ts
+Add in-memory token store (setAuthToken, getAuthToken, clearAuthToken, setOnUnauthorizedCallback) — strictly JS memory, never localStorage/sessionStorage.
+Attach Authorization: Bearer <token> automatically in safeFetchJson and in a new small authorizedFetch(input, init) helper (for binary audio responses like /api/tts/elevenlabs).
+On HTTP 401, clear in-memory token, fire the unauthorized callback, and skip retries.
+4. Modify src/types.ts
+Add BigPickleConfig interface (endpoint, model, has_api_key?: boolean) without plaintext api_key or socks5_*.
+Add AuthStatusResponse (initialized, authenticated, envManaged).
+5. Modify src/App.tsx
+Auth Gate: On mount, call GET /api/auth/status. While !isAuthenticated, render a clean minimal Hermes Access Gate (either First-Run Passcode Setup if !initialized, or Sign In if initialized) and do not mount dashboard polling intervals until authenticated. Provide a Sign Out action calling POST /api/auth/logout.
+speakFemaleVoiceAlert (src/App.tsx:706): Switch raw fetch('/api/tts/elevenlabs', ...) to authorizedFetch('/api/tts/elevenlabs', ...) and stop sending api_key.
+ElevenLabs UI (src/App.tsx:462–464, 3020–3045): Remove elevenLabsApiKey state, localStorage.getItem/setItem('hermes_elevenlabs_key'), and the plaintext key input box; replace with a read-only server configuration status indicator (Server ELEVENLABS_API_KEY: Configured / Not Set (Browser Speech Fallback)). Keep elevenLabsVoiceId selector (validated alphanumeric ID).
+Custom Provider UI (src/App.tsx:440–447, 7365–7442): Remove use_socks5, socks5_host, socks5_port inputs and show read-only server key status (has_api_key) + HTTPS allowlist note for endpoint.
+6. Modify .env.example & package.json
+.env.example: Add uncommented placeholders (no secrets):
+HERMES_ADMIN_PASSCODE=
+ALLOWED_ORIGINS=
+ALLOWED_CUSTOM_AI_HOSTS=api.bigpickle.ai
+CUSTOM_AI_API_KEY=
+package.json:
+Add runtime deps: zod, express-rate-limit.
+Add dev/test deps: vitest, supertest, @types/supertest.
+Add "test": "vitest run" script.
+Remove unused socks-proxy-agent.
+Cross-Cutting Dependency Map
+Code
+.env / First-Run Setup ──► server.ts (requireAuth + CORS) ──► src/utils/api.ts (Bearer header + 401 handler)
+                                                                      │
+                                       ┌──────────────────────────────┴──────────────────────────────┐
+                                       ▼                                                             ▼
+                       src/App.tsx (Auth Gate + TTS authorizedFetch)      LiveMarketTickerTape & LiveQuantChart
+Auth ↔ Frontend Polling: Polling in App.tsx, LiveMarketTickerTape, and LiveQuantChart only runs once isAuthenticated === true, preventing 401 retry loops.
+Auth ↔ CORS: Same-origin SPA requests work out-of-the-box without wildcard CORS; any cross-origin host must be explicitly added to ALLOWED_ORIGINS with Authorization header permitted.
+Step 3 — Compatibility & Data Preservation Checklist
+Potentially Affected Feature	Compatibility Protection
+Dashboard initial load & 3–10s polling (GET /api/state, /api/market-prices, /api/klines)	Gated behind isAuthenticated; once signed in, safeFetchJson automatically injects Authorization: Bearer.
+Voice alerts (speakFemaleVoiceAlert)	Switched to authorizedFetch; if ELEVENLABS_API_KEY is unset on server, retains existing graceful fallback to Browser Web Speech. Removes legacy localStorage key silently on boot (localStorage.removeItem('hermes_elevenlabs_key')).
+Custom AI Router (Big Pickle)	Preserves endpoint and model fields for allowlisted HTTPS hosts; removes SOCKS5 UI toggles cleanly and falls back to Gemini 4 if custom key is absent.
+Brain Export / Import	Valid backups exported by /api/brain/export remain 100% compatible with BrainImportSchema (optional legacy fields tolerated safely while malformed types are rejected).
+Historical signals, strategies, insights, models (db_state.json)	Zero trading data deleted. Timestamped backup created automatically before stripping legacy bigpickle_config.api_key and socks5_*.
+Background engine sweeps & microstructure refresh	Internal Node intervals do not traverse Express HTTP auth; continue operating identically.
+Step 4 — Automated Test Plan (tests/security.test.ts via vitest + supertest)
+SEC-1 (Authentication):
+Unauthenticated GET /api/state, POST /api/history/clear, POST /api/brain/import, POST /api/thresholds/update, POST /api/tts/elevenlabs all return 401.
+POST /api/auth/login with wrong passcode returns 401; with valid passcode returns 200 + Bearer token.
+Authenticated GET /api/state returns 200; POST /api/auth/logout revokes token so subsequent request returns 401.
+SEC-2 (SSRF & SOCKS5 Removal):
+validateExternalAiEndpoint and POST /api/brain/config reject http://169.254.169.254/latest/meta-data, http://127.0.0.1:3000, https://10.0.0.1/v1, https://[::1]/v1, and non-allowlisted public domains with 400.
+Supplying use_socks5: true, socks5_host: '127.0.0.1' is rejected/ignored and never persisted.
+Allowlisted HTTPS host resolving to public IP passes validation.
+SEC-3 (CORS Allowlist):
+Request with Origin: https://evil.example receives no Access-Control-Allow-Origin header.
+Request with an allowlisted origin receives exact matching Access-Control-Allow-Origin (never *).
+SEC-4 (Secret Redaction):
+GET /api/state and POST /api/brain/config responses contain zero api_key, socks5_host, socks5_port, or auth_credential fields, and include boolean has_api_key only.
+SEC-5 (Brain Import & Threshold Validation):
+POST /api/brain/import with non-array strategies, NaN thresholds, oversized arrays, or __proto__ keys returns 400 and leaves state unchanged.
+POST /api/thresholds/update with min_score: "abc" or min_win_probability: 99 returns 400 without mutating thresholds.
+Valid /api/brain/export payload re-imports with 200.
+SEC-6 (Rate Limiting & Concurrency):
+Exceeding the configured limit on POST /api/brain/chat (or POST /api/auth/login) returns 429.
+SEC-7 (ElevenLabs Validation):
+POST /api/tts/elevenlabs with voice_id: "../../v1/user", voice_id: "abc?foo=bar", or text > 2500 chars returns 400.
+Client-supplied api_key in body is ignored (never overrides server process.env.ELEVENLABS_API_KEY).
+Verification commands after implementation: npm test, npm run lint, and npm run build.
+Step 5 — Migration, Rollback & Approval Gate
+Migration Requirements:
+Before applying patches, create a manual safety backup of db_state.json (in addition to the automatic pre-scrub backup on boot).
+Operator configures HERMES_ADMIN_PASSCODE (or claims a first-run passcode in the UI), plus optional ALLOWED_ORIGINS, CUSTOM_AI_API_KEY, and ELEVENLABS_API_KEY in environment secrets.
+Rotate any real third-party API keys previously stored in db_state.json or browser localStorage.
+Rollback Strategy:
+Revert the Stage 3 file changes (server.ts, src/server/security.ts, src/utils/api.ts, src/types.ts, src/App.tsx, .env.example, package.json) and run npm run build.
+If needed, restore db_state.pre-sec-hardening.<timestamp>.backup.json over db_state.json (all historical trade/strategy records remain intact either way).
+Ready to proceed? Reply with Approve (or specify any adjustments — e.g., custom ALLOWED_CUSTOM_AI_HOSTS or ALLOWED_ORIGINS defaults) and I will execute this Stage 3 patch set and run the full test, lint, and build verification suite.

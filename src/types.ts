@@ -37,6 +37,35 @@ export interface TradingSignal {
   tracked?: boolean;
   quotex_outcome?: 'win' | 'loss' | 'pending' | 'timeout';
   is_live?: boolean;
+  expires_at?: string;
+  // High-alpha microstructure & momentum metrics
+  macd_val?: number;
+  macd_signal?: number;
+  macd_hist?: number;
+  volume_ratio?: number;
+  vwap_price?: number;
+  vwap_dist_pct?: number;
+  orderbook_imbalance?: number;
+  funding_rate_bps?: number;
+  open_interest_usd?: number;
+  // Post-trade MFE/MAE path forensics
+  mfe_pct?: number;
+  mae_pct?: number;
+  exit_margin_pct?: number;
+  path_diagnosis?: 'CLEAN_FOLLOW_THROUGH' | 'LAST_SECOND_REVERSAL' | 'IMMEDIATE_ADVERSE_SWEEP' | 'CHOPPY_RECOVERY' | string;
+}
+
+export interface AssetMicrostructure {
+  symbol: string;
+  orderbook_imbalance: number; // -1.0 (heavy ask wall) to +1.0 (heavy bid wall)
+  bid_depth_usd: number;
+  ask_depth_usd: number;
+  spread_bps: number;
+  funding_rate_bps: number; // 8h funding rate in basis points
+  mark_index_basis_bps: number; // perp mark vs spot index basis in bps
+  open_interest_usd: number;
+  source: string;
+  updated_at: string;
 }
 
 export interface MarketSentiment {
@@ -97,6 +126,7 @@ export interface TradingStrategy {
   pine_source?: string;
   optimal_timeframe?: string;
   omni_timeframe_results?: OmniTimeframeBreakdownEntry[];
+  peak_score?: number;
 }
 
 export interface PerformanceMetric {
@@ -179,14 +209,31 @@ export interface AISentimentBriefing {
   last_updated: string;
 }
 
+export interface AiAnalystTaskStatus {
+  id: string;
+  label: string;
+  status: 'active' | 'synced' | 'pending';
+  detail: string;
+}
+
 export interface AiEngineStatus {
   model_id: string;
+  preferred_model?: string;
   display_name: string;
   reasoning_level: string;
   fallback_chain: string[];
   api_key_configured: boolean;
   last_sync_at: string;
+  last_analyst_run_at?: string | null;
+  auto_analyst_active?: boolean;
   synced_trades_count: number;
+  analyzed_trades_count?: number;
+  unanalyzed_trades_count?: number;
   active_strategies_count: number;
   solo_pine_count: number;
+  cognitive_memory_synced?: boolean;
+  last_fallback_reason?: string | null;
+  analyst_tasks?: AiAnalystTaskStatus[];
 }
+
+

@@ -4,7 +4,7 @@ import { TradingSignal } from '../types';
 
 interface LiveTradingViewChartProps {
   symbol: string;
-  timeframe?: string; // e.g. "15 min", "30 min", "1 min", "1 hour"
+  timeframe?: string; // e.g. "15 min", "30 min", "1 hour", "2 hour", "4 hour"
   height?: number | string;
   activeSignal?: TradingSignal | null;
 }
@@ -25,12 +25,14 @@ export const LiveTradingViewChart: React.FC<LiveTradingViewChartProps> = ({
     return "BINANCE:BTCUSDT";
   };
 
-  // Map timeframe to TradingView interval string
+  // Map timeframe to TradingView interval string (15m, 30m, 1h, 2h, 4h)
   const getInterval = (tf: string) => {
-    if (tf.includes("1 min") || tf === "1") return "1";
-    if (tf.includes("15 min") || tf === "15") return "15";
-    if (tf.includes("30 min") || tf === "30") return "30";
-    if (tf.includes("60 min") || tf.includes("1 hour") || tf === "60") return "60";
+    const norm = (tf || "15 min").toLowerCase().trim();
+    if (norm === "15 min" || norm === "15m" || norm === "15") return "15";
+    if (norm === "30 min" || norm === "30m" || norm === "30") return "30";
+    if (norm === "60 min" || norm === "1 hour" || norm === "1h" || norm === "60") return "60";
+    if (norm === "120 min" || norm === "2 hour" || norm === "2h" || norm === "120") return "120";
+    if (norm === "240 min" || norm === "4 hour" || norm === "4h" || norm === "240") return "240";
     return "15";
   };
 

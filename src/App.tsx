@@ -63,7 +63,8 @@ import {
   TradeInsight,
   MarketSessionInfo,
   OmniTimeframeBreakdownEntry,
-  AiEngineStatus
+  AiEngineStatus,
+  AssetMicrostructure
 } from './types';
 import { safeFetchJson } from './utils/api';
 import { MarketSessionBanner } from './components/MarketSessionBanner';
@@ -299,11 +300,12 @@ export default function App() {
   const [expandedStrategyId, setExpandedStrategyId] = useState<number | null>(null);
   const [pairSearchQuery, setPairSearchQuery] = useState('');
   const [backtestMarketFilter, setBacktestMarketFilter] = useState<'all' | 'crypto' | 'forex'>('all');
-  const [timeframeFilter, setTimeframeFilter] = useState<'all' | '1 min' | '15 min' | '30 min' | '60 min'>('all');
+  const [timeframeFilter, setTimeframeFilter] = useState<'all' | '15 min' | '30 min' | '1 hour' | '2 hour' | '4 hour'>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'win' | 'loss' | 'pending'>('all');
   const [deepSignalsOnly, setDeepSignalsOnly] = useState(false);
   const [pureAccuracyOnly, setPureAccuracyOnly] = useState(false);
   const [aiEngineStatus, setAiEngineStatus] = useState<AiEngineStatus | null>(null);
+  const [liveMicrostructure, setLiveMicrostructure] = useState<Record<string, AssetMicrostructure>>({});
   const [uiNotice, setUiNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const noticeTimeoutRef = useRef<number | null>(null);
   const showNotice = (type: 'success' | 'error' | 'info', message: string) => {
@@ -329,8 +331,9 @@ export default function App() {
     return localStorage.getItem('hermes_minimal_mode') !== 'false';
   });
   const [isHeaderDropdownOpen, setIsHeaderDropdownOpen] = useState(false);
-  const [scanningTimeframe, setScanningTimeframe] = useState<'1 min' | '15 min' | '30 min' | '60 min'>('15 min');
+  const [scanningTimeframe, setScanningTimeframe] = useState<'15 min' | '30 min' | '1 hour' | '2 hour' | '4 hour'>('15 min');
   const [scanningInProgress, setScanningInProgress] = useState(false);
+  const scanningInProgressRef = useRef(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [analystInProgress, setAnalystInProgress] = useState(false);
   const [optimizeInProgress, setOptimizeInProgress] = useState(false);
@@ -391,10 +394,11 @@ export default function App() {
   const [auditLoading, setAuditLoading] = useState(false);
 
   // AI Brain Chat State
-  const [brainMessages, setBrainMessages] = useState<{ role: 'user' | 'model'; text: string }[]>([
+  const [brainMessages, setBrainMessages] = useState<{ role: 'user' | 'model'; text: string; modelUsed?: string }[]>([
     {
       role: 'model',
-      text: `🧠 **Hermes Central AI Brain Online**\n\nI am the central quantitative intelligence of the Hermes Quant Suite. My neural clusters are synced directly with your active strategies, live indicators, sentiment indices, and execution logs.\n\nAsk me anything about your current quantitative trading metrics, strategy logic, risk parameter optimizations, or request code for specialized entry filters.`
+      modelUsed: 'gemini-4-carbon',
+      text: `### 🧠 Hermes Gemini 4 Neural Command Center Online\n\nI am synced in real time with your **Always-Live Autonomous 1.5s Engine**, **Isolated Solo Pine Script Auto-Evolution** (\`1m / 15m / 30m / 60m\`), **AI Strategic Analyst Audits**, **Live KuCoin/Coinbase Spot Feeds**, and **Adaptive Thresholds**.\n\nSelect a quick directive on the left or ask me to audit your Solo Pine lineages, inspect recent AI Analyst post-mortems, calibrate risk thresholds, or draft a new \`//@version=5\` Pine Script strategy.`
     }
   ]);
   const [brainInput, setBrainInput] = useState('');
@@ -430,8 +434,9 @@ export default function App() {
   const [machineBrainIntel, setMachineBrainIntel] = useState<string>('');
   const [brainSyncLoading, setBrainSyncLoading] = useState(false);
 
-  // New states for Custom API
+  // AI Router & Gemini 4 Model Tier State
   const [aiProvider, setAiProvider] = useState<'gemini' | 'bigpickle'>('gemini');
+  const [preferredGeminiModel, setPreferredGeminiModel] = useState<string>('gemini-4-carbon');
   const [bigpickleConfig, setBigpickleConfig] = useState({
     endpoint: "https://api.bigpickle.ai/v1/chat/completions",
     api_key: "sk-pickle-default-key-12345",
@@ -910,6 +915,11 @@ export default function App() {
       if (data.ai_provider !== undefined) {
         setAiProvider(data.ai_provider);
       }
+      if (data.preferred_gemini_model) {
+        setPreferredGeminiModel(data.preferred_gemini_model);
+      } else if (data.ai_engine_status?.preferred_model) {
+        setPreferredGeminiModel(data.ai_engine_status.preferred_model);
+      }
       if (data.bigpickle_config !== undefined) {
         setBigpickleConfig(data.bigpickle_config);
       }
@@ -918,6 +928,9 @@ export default function App() {
       }
       if (data.ai_engine_status) {
         setAiEngineStatus(data.ai_engine_status);
+      }
+      if (data.live_microstructure) {
+        setLiveMicrostructure(data.live_microstructure);
       }
       if (data.latest_analyst_report && data.latest_batch_id !== dismissedBatchIdRef.current) {
         if (!geminiReport || (data.latest_batch_id && data.latest_batch_id !== recentBatchId)) {
@@ -956,18 +969,20 @@ export default function App() {
   const triggerBrainIntelligenceSync = async () => {
     try {
       setBrainSyncLoading(true);
-      setLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] [Machine Brain] Initiating cognitive intelligence extraction from trade history journals...`]);
+      setLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] [Machine Brain] Initiating cognitive intelligence extraction from live engine, Solo Pine & trade journals...`]);
       const data = await safeFetchJson('/api/brain/feed-intelligence', { method: 'POST' });
       if (data.success) {
         setMachineBrainIntel(data.machine_brain_intel);
-        setLogs(data.logs);
+        if (data.logs) setLogs(data.logs);
+        if (data.ai_engine_status) setAiEngineStatus(data.ai_engine_status);
         playSignalSound();
-        showNotice('success', 'Machine Brain cognitive memory core updated and synced.');
+        showNotice('success', `Machine Brain core synced via ${data.modelUsed || 'Gemini 4'}.`);
         setBrainMessages(prev => [
           ...prev,
           {
             role: 'model',
-            text: `🧠 **Machine Brain Cognitive Memory Core Updated**\n\nI have successfully re-indexed and ingested the latest trade history journal intelligence! Under current regime configurations, I have integrated those learnings directly into my active context to guide future decisions and optimizations.`
+            modelUsed: data.modelUsed || aiEngineStatus?.model_id || 'gemini-4-carbon',
+            text: `### 🧠 Cognitive Memory Core Re-Indexed\n\nI have synced the latest **trade journal post-mortems**, **Isolated Solo Pine Script Solo Gen metrics**, **Live Spot feed telemetry**, and **Adaptive Thresholds** directly into my active reasoning core.`
           }
         ]);
       } else {
@@ -981,10 +996,15 @@ export default function App() {
     }
   };
 
-  const updateBrainConfig = async (provider?: 'gemini' | 'bigpickle', partialPickleConfig?: Partial<typeof bigpickleConfig>) => {
+  const updateBrainConfig = async (
+    provider?: 'gemini' | 'bigpickle',
+    partialPickleConfig?: Partial<typeof bigpickleConfig>,
+    nextPreferredModel?: string
+  ) => {
     try {
       setSavingConfig(true);
       const updatedProvider = provider !== undefined ? provider : aiProvider;
+      const updatedModel = nextPreferredModel !== undefined ? nextPreferredModel : preferredGeminiModel;
       const updatedPickleConfig = partialPickleConfig !== undefined ? { ...bigpickleConfig, ...partialPickleConfig } : bigpickleConfig;
 
       const data = await safeFetchJson('/api/brain/config', {
@@ -992,14 +1012,22 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ai_provider: updatedProvider,
+          preferred_gemini_model: updatedModel,
           bigpickle_config: updatedPickleConfig
         })
       });
       if (data.success) {
         setAiProvider(data.ai_provider);
-        setBigpickleConfig(data.bigpickle_config);
-        setLogs(data.logs);
-        showNotice('success', `AI router synced to ${data.ai_provider === 'gemini' ? 'Gemini 4 Carbon' : 'Big Pickle'}.`);
+        if (data.preferred_gemini_model) setPreferredGeminiModel(data.preferred_gemini_model);
+        if (data.bigpickle_config) setBigpickleConfig(data.bigpickle_config);
+        if (data.ai_engine_status) setAiEngineStatus(data.ai_engine_status);
+        if (data.logs) setLogs(data.logs);
+        showNotice(
+          'success',
+          data.ai_provider === 'gemini'
+            ? `Gemini router synced to ${data.ai_engine_status?.display_name || updatedModel}.`
+            : 'AI router synced to Big Pickle Custom Endpoint.'
+        );
       } else {
         showNotice('error', data.error || "Failed to update AI configurations.");
       }
@@ -1238,12 +1266,14 @@ export default function App() {
     }
   };
 
-  const sendBrainMessage = async (e?: React.FormEvent) => {
+  const sendBrainMessage = async (e?: React.FormEvent, overridePrompt?: string) => {
     if (e) e.preventDefault();
-    if (!brainInput.trim() || brainLoading) return;
+    const userMsg = (overridePrompt !== undefined ? overridePrompt : brainInput).trim();
+    if (!userMsg || brainLoading) return;
 
-    const userMsg = brainInput.trim();
-    setBrainInput('');
+    if (overridePrompt === undefined) {
+      setBrainInput('');
+    }
     
     // Optimistically update message history
     const updatedMessages = [...brainMessages, { role: 'user' as const, text: userMsg }];
@@ -1256,9 +1286,15 @@ export default function App() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ messages: updatedMessages }),
+        body: JSON.stringify({ messages: updatedMessages.map(m => ({ role: m.role, text: m.text })) }),
       });
-      setBrainMessages(prev => [...prev, { role: 'model' as const, text: data.text }]);
+      if (data.ai_engine_status) {
+        setAiEngineStatus(data.ai_engine_status);
+      }
+      setBrainMessages(prev => [
+        ...prev,
+        { role: 'model' as const, text: data.text, modelUsed: data.modelUsed || aiEngineStatus?.model_id }
+      ]);
     } catch (err: any) {
       console.error(err);
       setBrainMessages(prev => [...prev, { role: 'model' as const, text: `⚠️ **Neural Error**: ${err.message || "Failed to connect to the central intelligence module."}` }]);
@@ -1268,7 +1304,8 @@ export default function App() {
   };
 
   const triggerScan = async () => {
-    if (scanningInProgress) return;
+    if (scanningInProgressRef.current) return;
+    scanningInProgressRef.current = true;
     setScanningInProgress(true);
     setScanProgress(5);
 
@@ -1309,31 +1346,47 @@ export default function App() {
         });
       }
     } catch (err: any) {
-      console.error(err);
       clearInterval(interval);
-      showNotice('error', err?.message || 'Market scan failed.');
+      if (err?.isTransientNetworkError) {
+        setScanNotice({
+          type: 'ranging',
+          message: 'Live scanner reconnecting after brief network/server refresh...'
+        });
+      } else {
+        console.warn('[Scanner]', err?.message || 'Market scan failed.');
+        showNotice('error', err?.message || 'Market scan failed.');
+      }
     } finally {
+      scanningInProgressRef.current = false;
       setScanningInProgress(false);
       setScanProgress(0);
     }
   };
 
-  const triggerAnalystBatch = async () => {
+  const triggerAnalystBatch = async (forceFullAudit: boolean = false) => {
     if (analystInProgress) return;
     setAnalystInProgress(true);
-    setGeminiReport(null);
     dismissedBatchIdRef.current = null;
     try {
-      const data = await safeFetchJson('/api/analyst/analyze', { method: 'POST' });
+      const data = await safeFetchJson('/api/analyst/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceFullAudit })
+      });
       if (data.success) {
         if (data.geminiReport) {
           setGeminiReport(data.geminiReport);
           setRecentBatchId(data.batchId);
         }
+        if (data.machine_brain_intel) {
+          setMachineBrainIntel(data.machine_brain_intel);
+        }
         if (data.ai_engine_status) {
           setAiEngineStatus(data.ai_engine_status);
         }
-        showNotice('success', `AI Analyst audit complete via ${data.modelUsed || 'Gemini 4 Carbon'}.`);
+        showNotice('success', `AI Analyst audit complete via ${data.modelUsed || 'Gemini 4 Carbon'} & synced to Gemini Tab.`);
+      } else if (data.message) {
+        showNotice('info', data.message);
       }
       await fetchState();
     } catch (err: any) {
@@ -1431,7 +1484,7 @@ export default function App() {
   const [agentInputType, setAgentInputType] = useState<'pinescript' | 'text'>('pinescript');
   const [agentCustomName, setAgentCustomName] = useState('');
   const [agentGeneration, setAgentGeneration] = useState<number>(1);
-  const [agentTimeframe, setAgentTimeframe] = useState<'omni' | '1 min' | '15 min' | '30 min' | '60 min'>('omni');
+  const [agentTimeframe, setAgentTimeframe] = useState<'omni' | '15 min' | '30 min' | '1 hour' | '2 hour' | '4 hour'>('omni');
   const [agentIsolatedLineage, setAgentIsolatedLineage] = useState<boolean>(true);
   const [agentContent, setAgentContent] = useState(
     `//@version=5\nindicator("Hermes VPVR Liquidity Reversion", overlay=true)\nrsiVal = ta.rsi(close, 14)\n[middle, upper, lower] = ta.bb(close, 20, 2.0)\nemaFast = ta.ema(close, 9)\nemaSlow = ta.ema(close, 21)\nbuySignal = rsiVal < 32 and close <= lower and emaFast >= emaSlow * 0.998\nsellSignal = rsiVal > 68 and close >= upper and emaFast <= emaSlow * 1.002`
@@ -1862,10 +1915,11 @@ export default function App() {
   const filteredSignals = signals.filter(sig => {
     if (selectedAssetFilter && sig.asset !== selectedAssetFilter) return false;
     if (!cryptoEnabled) return false;
-    if (timeframeFilter !== 'all' && sig.expiry !== timeframeFilter) return false;
+    const normalizedExpiry = sig.expiry === '60 min' ? '1 hour' : sig.expiry;
+    if (timeframeFilter !== 'all' && normalizedExpiry !== timeframeFilter) return false;
     if (outcomeFilter !== 'all' && sig.outcome !== outcomeFilter) return false;
     if (deepSignalsOnly && !sig.deep_conviction && !sig.signal_depth) return false;
-    if (pureAccuracyOnly && !sig.pure_accuracy_certified && (sig.expiry !== '15 min' && sig.expiry !== '30 min' && sig.expiry !== '60 min')) return false;
+    if (pureAccuracyOnly && !sig.pure_accuracy_certified && !['15 min', '30 min', '60 min', '1 hour', '2 hour', '4 hour'].includes(sig.expiry || '')) return false;
     if (liveOnly && !sig.is_live) return false;
     return true;
   });
@@ -3535,6 +3589,50 @@ export default function App() {
                       }}
                     />
 
+                    {/* LIVE ORDERBOOK & PERP MICROSTRUCTURE TELEMETRY STRIP */}
+                    {Object.keys(liveMicrostructure).length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5" id="live-microstructure-strip">
+                        {(['BTC/USDT', 'ETH/USDT', 'SOL/USDT'] as const).map(sym => {
+                          const m = liveMicrostructure[sym];
+                          if (!m) return null;
+                          const obPct = Math.round(m.orderbook_imbalance * 100);
+                          const obColor = obPct >= 15 ? 'text-emerald-400' : (obPct <= -15 ? 'text-red-400' : 'text-slate-300');
+                          const fundColor = m.funding_rate_bps > 1.5 ? 'text-amber-300' : (m.funding_rate_bps < -0.5 ? 'text-cyan-300' : 'text-slate-300');
+                          const oiFmt = m.open_interest_usd >= 1e9
+                            ? `$${(m.open_interest_usd / 1e9).toFixed(2)}B`
+                            : `$${(m.open_interest_usd / 1e6).toFixed(0)}M`;
+                          return (
+                            <div
+                              key={sym}
+                              onClick={() => setChartSymbol(sym)}
+                              className={`bg-[#090d1a]/90 border rounded-xl px-3 py-2 font-mono text-[10px] cursor-pointer transition-all ${
+                                chartSymbol === sym ? 'border-indigo-500/50 shadow-[0_0_12px_rgba(99,102,241,0.12)]' : 'border-slate-800/80 hover:border-slate-700'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-1.5">
+                                <span className="font-bold text-white tracking-wide">{sym.replace('/USDT', '')} MICROSTRUCTURE</span>
+                                <span className="text-[9px] text-slate-500">SPR {m.spread_bps.toFixed(1)}bps</span>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5 text-center">
+                                <div className="bg-slate-950/70 rounded px-1.5 py-1 border border-slate-800/70">
+                                  <span className="block text-[8px] text-slate-500">L2 OB IMBAL</span>
+                                  <span className={`font-bold ${obColor}`}>{obPct >= 0 ? `+${obPct}%` : `${obPct}%`}</span>
+                                </div>
+                                <div className="bg-slate-950/70 rounded px-1.5 py-1 border border-slate-800/70">
+                                  <span className="block text-[8px] text-slate-500">FUNDING 8H</span>
+                                  <span className={`font-bold ${fundColor}`}>{m.funding_rate_bps >= 0 ? `+${m.funding_rate_bps.toFixed(2)}` : m.funding_rate_bps.toFixed(2)}bp</span>
+                                </div>
+                                <div className="bg-slate-950/70 rounded px-1.5 py-1 border border-slate-800/70">
+                                  <span className="block text-[8px] text-slate-500">OPEN INT</span>
+                                  <span className="font-bold text-indigo-300">{oiFmt}</span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {/* Chart Drop Down Toggle Control */}
                     <div className="flex items-center justify-between bg-[#0b0e1b] border border-slate-800 rounded-xl px-4 py-2.5 text-xs shadow-md">
                       <div className="flex items-center gap-2">
@@ -3618,7 +3716,7 @@ export default function App() {
                                 {/* Timeframe Quick Switcher */}
                                 <div className="flex bg-[#05070d] p-1 rounded-xl border border-slate-800 text-[10px] font-mono font-bold gap-1 items-center">
                                   <span className="text-[9px] text-slate-500 uppercase px-1.5 select-none hidden md:inline">Timeframe:</span>
-                                  {['1 min', '5 min', '15 min', '30 min', '1 hour', '4 hour', '1 day'].map((tf) => (
+                                  {['15 min', '30 min', '1 hour', '2 hour', '4 hour'].map((tf) => (
                                     <button
                                       key={tf}
                                       onClick={() => setChartTimeframe(tf)}
@@ -3628,7 +3726,7 @@ export default function App() {
                                           : 'text-slate-400 hover:text-white hover:bg-slate-900/50'
                                       }`}
                                     >
-                                      {tf.replace(' min', 'm').replace(' hour', 'h').replace(' day', 'd')}
+                                      {tf.replace(' min', 'm').replace(' hour', 'h')}
                                     </button>
                                   ))}
                                 </div>
@@ -3745,17 +3843,17 @@ export default function App() {
                       <div className="md:col-span-4 flex flex-col gap-1.5">
                         <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider font-mono">Timeframe Filter</span>
                         <div className="flex overflow-x-auto whitespace-nowrap scrollbar-none gap-1 bg-[#090d16] p-0.5 rounded-lg border border-slate-800">
-                          {(['all', '1 min', '15 min', '30 min', '60 min'] as const).map((tf) => (
+                          {(['all', '15 min', '30 min', '1 hour', '2 hour', '4 hour'] as const).map((tf) => (
                             <button
                               key={tf}
                               onClick={() => setTimeframeFilter(tf)}
-                              className={`py-1 shrink-0 flex-1 min-w-[35px] text-[9px] font-semibold rounded transition-all capitalize cursor-pointer ${
+                              className={`py-1 shrink-0 flex-1 min-w-[35px] text-[9px] font-semibold rounded transition-all cursor-pointer ${
                                 timeframeFilter === tf
                                   ? 'bg-indigo-600/80 text-white shadow-md border border-indigo-500/20'
                                   : 'text-slate-400 hover:text-slate-200'
                               }`}
                             >
-                              {tf === 'all' ? 'All' : tf}
+                              {tf === 'all' ? 'All' : tf.replace(' min', 'm').replace(' hour', 'h')}
                             </button>
                           ))}
                         </div>
@@ -3825,10 +3923,11 @@ export default function App() {
                             className="bg-[#090d16] text-[#94a3b8] border border-slate-800 rounded-lg py-1 px-1.5 text-[10px] focus:outline-none focus:border-indigo-500 font-mono font-bold shrink-0"
                             title="Selected timeframe target for manual scan cycles"
                           >
-                            <option value="1 min">1m Scan</option>
                             <option value="15 min">15m Scan</option>
                             <option value="30 min">30m Scan</option>
-                            <option value="60 min">1h Scan</option>
+                            <option value="1 hour">1h Scan</option>
+                            <option value="2 hour">2h Scan</option>
+                            <option value="4 hour">4h Scan</option>
                           </select>
 
                           <div
@@ -3886,12 +3985,15 @@ export default function App() {
                             if (isPending) {
                               const getExpiryDurationMs = (expiry: string) => {
                                   switch (expiry) {
-                                    case '1 min': return 60000;
                                     case '15 min': return 900000;
                                     case '30 min': return 1800000;
                                     case '60 min':
                                     case '1 hour': return 3600000;
-                                    default: return 60000;
+                                    case '120 min':
+                                    case '2 hour': return 7200000;
+                                    case '240 min':
+                                    case '4 hour': return 14400000;
+                                    default: return 900000;
                                   }
                               };
                               const durationMs = getExpiryDurationMs(sig.expiry || "15 min");
@@ -3917,7 +4019,8 @@ export default function App() {
                                   setSelectedSignal(selectedSignal?.id === sig.id ? null : sig);
                                   setChartSymbol(sig.asset);
                                   if (sig.expiry) {
-                                    setChartTimeframe(sig.expiry);
+                                    const normTf = sig.expiry === '60 min' ? '1 hour' : (sig.expiry === '1 min' || sig.expiry === '5 min' ? '15 min' : sig.expiry);
+                                    setChartTimeframe(normTf);
                                   }
                                 }}
                                 className={`p-4 rounded-xl border transition-all cursor-pointer ${
@@ -3943,9 +4046,9 @@ export default function App() {
                                       <span className="text-[9px] font-mono font-semibold bg-[#090d16] border border-slate-800 text-slate-300 px-1.5 py-0.5 rounded">
                                         {sig.expiry || "15 min"}
                                       </span>
-                                      {(sig.expiry === '15 min' || sig.expiry === '30 min' || sig.expiry === '60 min') && (
+                                      {['15 min', '30 min', '60 min', '1 hour', '2 hour', '4 hour'].includes(sig.expiry || '') && (
                                         <span className="text-[8px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded shadow-[0_0_8px_rgba(16,185,129,0.15)] flex items-center gap-1" title="88%+ Pure Win Probability setup with Zero Near-Miss Risk Filter Passed">
-                                          ✨ 15M/30M/60M PURE ACCURACY
+                                          ✨ 15M–4H PURE ACCURACY
                                         </span>
                                       )}
                                       {sig.session_type && (
@@ -3973,7 +4076,7 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                {(sig.signal_depth || sig.expiry === '15 min' || sig.expiry === '30 min' || sig.expiry === '60 min') && (
+                                {(sig.signal_depth || ['15 min', '30 min', '60 min', '1 hour', '2 hour', '4 hour'].includes(sig.expiry || '')) && (
                                   <div className="flex justify-end mt-2">
                                     <span className={`flex items-center gap-0.5 px-1.5 py-0.5 text-[8px] font-mono rounded border transition-colors ${selectedSignal?.id === sig.id ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' : 'text-slate-400 bg-slate-900 border-slate-700'}`}>
                                         {selectedSignal?.id === sig.id ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
@@ -4162,9 +4265,44 @@ export default function App() {
                                             {selectedSignal.candle_clearance || '3.8x ATR'}
                                           </span>
                                           <span className="text-[9px] font-mono text-teal-300 font-bold bg-teal-500/10 px-1.5 py-0.5 rounded border border-teal-500/20">
-                                            🛡️ NO CLOSE CALL
+                                            🛡️ {selectedSignal.near_miss_risk || 'ZERO CONTRA'}
                                           </span>
                                         </div>
+
+                                        {(selectedSignal.macd_hist !== undefined || selectedSignal.orderbook_imbalance !== undefined) && (
+                                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-1 font-mono text-[9px]">
+                                            <div className="bg-slate-900/70 p-1.5 rounded border border-slate-800/70 flex justify-between">
+                                              <span className="text-slate-500">MACD</span>
+                                              <span className={(selectedSignal.macd_hist ?? 0) >= 0 ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
+                                                {selectedSignal.macd_hist ?? 0}
+                                              </span>
+                                            </div>
+                                            <div className="bg-slate-900/70 p-1.5 rounded border border-slate-800/70 flex justify-between">
+                                              <span className="text-slate-500">VOL</span>
+                                              <span className="text-indigo-300 font-bold">{selectedSignal.volume_ratio ?? 1}x</span>
+                                            </div>
+                                            <div className="bg-slate-900/70 p-1.5 rounded border border-slate-800/70 flex justify-between">
+                                              <span className="text-slate-500">OB</span>
+                                              <span className={(selectedSignal.orderbook_imbalance ?? 0) >= 0 ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
+                                                {Math.round((selectedSignal.orderbook_imbalance ?? 0) * 100)}%
+                                              </span>
+                                            </div>
+                                            <div className="bg-slate-900/70 p-1.5 rounded border border-slate-800/70 flex justify-between">
+                                              <span className="text-slate-500">FUND</span>
+                                              <span className="text-cyan-300 font-bold">{(selectedSignal.funding_rate_bps ?? 0).toFixed(2)}bp</span>
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {selectedSignal.mfe_pct !== undefined && (
+                                          <div className="bg-slate-900/80 p-2 rounded-lg border border-cyan-500/25 flex items-center justify-between flex-wrap gap-1.5 font-mono text-[9px] mt-1">
+                                            <span className="text-cyan-300 font-bold">PATH FORENSICS: {selectedSignal.path_diagnosis?.replace(/_/g, ' ')}</span>
+                                            <span className="flex items-center gap-2">
+                                              <span className="text-emerald-400 font-bold">MFE +{selectedSignal.mfe_pct}%</span>
+                                              <span className="text-red-400 font-bold">MAE {selectedSignal.mae_pct}%</span>
+                                            </span>
+                                          </div>
+                                        )}
                                         
                                         {/* Market Sentiment Analysis on entry */}
                                         {selectedSignal.sentiment_val !== undefined && (
@@ -4309,12 +4447,15 @@ export default function App() {
                               if (isPending) {
                                 const getExpiryDurationMs = (expiry: string) => {
                                   switch (expiry) {
-                                    case '1 min': return 60000;
                                     case '15 min': return 900000;
                                     case '30 min': return 1800000;
                                     case '60 min':
                                     case '1 hour': return 3600000;
-                                    default: return 60000;
+                                    case '120 min':
+                                    case '2 hour': return 7200000;
+                                    case '240 min':
+                                    case '4 hour': return 14400000;
+                                    default: return 900000;
                                   }
                                 };
                                 const durationMs = getExpiryDurationMs(sig.expiry || "15 min");
@@ -4341,7 +4482,8 @@ export default function App() {
                                     setSelectedSignal(selectedSignal?.id === sig.id ? null : sig);
                                     setChartSymbol(sig.asset);
                                     if (sig.expiry) {
-                                      setChartTimeframe(sig.expiry);
+                                      const normTf = sig.expiry === '60 min' ? '1 hour' : (sig.expiry === '1 min' || sig.expiry === '5 min' ? '15 min' : sig.expiry);
+                                      setChartTimeframe(normTf);
                                     }
                                   }}
                                   className={`hover:bg-[#0f1424] transition-colors cursor-pointer ${
@@ -4355,7 +4497,7 @@ export default function App() {
                                       <span>{sig.asset}</span>
                                       <span className="text-[8px] font-mono bg-indigo-500/10 text-indigo-400 px-1 py-0.2 rounded border border-indigo-500/20 font-bold uppercase tracking-wider">crypto</span>
                                     </div>
-                                    {(sig.signal_depth || sig.expiry === '15 min' || sig.expiry === '30 min' || sig.expiry === '60 min') && (
+                                    {(sig.signal_depth || ['15 min', '30 min', '60 min', '1 hour', '2 hour', '4 hour'].includes(sig.expiry || '')) && (
                                       <span className="text-[8px] font-mono text-indigo-300 font-bold flex items-center gap-1.5 flex-wrap">
                                         <span className={`ml-2 flex items-center gap-0.5 px-1.5 py-0.5 rounded border transition-colors ${selectedSignal?.id === sig.id ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' : 'text-slate-400 bg-slate-900 border-slate-700 hover:text-white hover:bg-slate-800'}`}>
                                           {selectedSignal?.id === sig.id ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
@@ -4616,6 +4758,51 @@ export default function App() {
                                                 <span className="text-teal-300 font-bold font-mono text-xs flex items-center gap-1"><CheckCircle size={10}/> PURE ACCURACY</span>
                                               </div>
                                             </div>
+
+                                            {(selectedSignal.macd_hist !== undefined || selectedSignal.orderbook_imbalance !== undefined || selectedSignal.mfe_pct !== undefined) && (
+                                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs mt-1 font-mono">
+                                                {selectedSignal.macd_hist !== undefined && (
+                                                  <div className="bg-[#05070f] p-2 rounded-lg border border-slate-800">
+                                                    <span className="text-[8px] text-slate-500 block">MACD (12/26/9)</span>
+                                                    <span className={`font-bold text-[11px] ${selectedSignal.macd_hist >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                                      {selectedSignal.macd_hist >= 0 ? `+${selectedSignal.macd_hist}` : selectedSignal.macd_hist}
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {selectedSignal.volume_ratio !== undefined && (
+                                                  <div className="bg-[#05070f] p-2 rounded-lg border border-slate-800">
+                                                    <span className="text-[8px] text-slate-500 block">VOL / VWAP</span>
+                                                    <span className="font-bold text-[11px] text-indigo-300">
+                                                      {selectedSignal.volume_ratio}x • {(selectedSignal.vwap_dist_pct ?? 0) >= 0 ? '+' : ''}{selectedSignal.vwap_dist_pct ?? 0}%
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {selectedSignal.orderbook_imbalance !== undefined && (
+                                                  <div className="bg-[#05070f] p-2 rounded-lg border border-slate-800">
+                                                    <span className="text-[8px] text-slate-500 block">L2 OB IMBALANCE</span>
+                                                    <span className={`font-bold text-[11px] ${selectedSignal.orderbook_imbalance >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                                      {selectedSignal.orderbook_imbalance >= 0 ? '+' : ''}{Math.round(selectedSignal.orderbook_imbalance * 100)}%
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {selectedSignal.funding_rate_bps !== undefined && (
+                                                  <div className="bg-[#05070f] p-2 rounded-lg border border-slate-800">
+                                                    <span className="text-[8px] text-slate-500 block">PERP FUNDING</span>
+                                                    <span className="font-bold text-[11px] text-cyan-300">
+                                                      {selectedSignal.funding_rate_bps >= 0 ? '+' : ''}{selectedSignal.funding_rate_bps.toFixed(2)} bps
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {selectedSignal.mfe_pct !== undefined && (
+                                                  <div className="bg-[#05070f] p-2 rounded-lg border border-cyan-500/30">
+                                                    <span className="text-[8px] text-cyan-400 block">{selectedSignal.path_diagnosis?.replace(/_/g, ' ') || 'MFE / MAE'}</span>
+                                                    <span className="font-bold text-[11px] text-white">
+                                                      <span className="text-emerald-400">+{selectedSignal.mfe_pct}%</span> / <span className="text-red-400">{selectedSignal.mae_pct}%</span>
+                                                    </span>
+                                                  </div>
+                                                )}
+                                              </div>
+                                            )}
                                           </div>
                                         </div>
                                       </motion.div>
@@ -4790,14 +4977,14 @@ export default function App() {
                                 SOLO GEN {agentGeneration}.0 • ZERO POOL CROSSOVER
                               </span>
                               <span className="text-[10px] font-mono text-slate-400">
-                                Simultaneous 1m • 15m • 30m • 60m Live KuCoin Sweep
+                                Simultaneous 15m • 30m • 1h • 2h • 4h Live KuCoin Sweep
                               </span>
                             </div>
                             <h4 className="text-sm sm:text-base font-display font-bold text-white mt-1">
                               Compile & Evolve Individual Pine Script Across Omni-Timeframes
                             </h4>
                             <p className="text-xs text-slate-400 mt-0.5">
-                              Evolve Pine Scripts as standalone algorithms on their own independent generation track (Gen 1.0 → Gen 2.0) without compiling or cross-breeding with any other strategy generations. Benchmarks 1m, 15m, 30m, and 60m together and locks onto the best timeframe.
+                              Evolve Pine Scripts as standalone algorithms on their own independent generation track (Gen 1.0 → Gen 2.0) without compiling or cross-breeding with any other strategy generations. Benchmarks 15m, 30m, 1h, 2h, and 4h together and locks onto the best timeframe.
                             </p>
                           </div>
 
@@ -4876,11 +5063,12 @@ export default function App() {
                                 onChange={(e) => setAgentTimeframe(e.target.value as any)}
                                 className="w-full bg-[#060911] border border-slate-800 focus:border-emerald-500/60 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none"
                               >
-                                <option value="omni">Omni-Timeframe (Benchmark 1m, 15m, 30m, 60m & Pick Best)</option>
-                                <option value="1 min">1 min Only (Micro Scalp)</option>
+                                <option value="omni">Omni-Timeframe (Benchmark 15m, 30m, 1h, 2h, 4h & Pick Best)</option>
                                 <option value="15 min">15 min Only (Core Institutional)</option>
                                 <option value="30 min">30 min Only (Swing Confluence)</option>
-                                <option value="60 min">60 min Only (Macro Trend)</option>
+                                <option value="1 hour">1 hour Only (Macro Trend)</option>
+                                <option value="2 hour">2 hour Only (Extended Swing)</option>
+                                <option value="4 hour">4 hour Only (Higher-TF Structure)</option>
                               </select>
                             </div>
                           </div>
@@ -4957,12 +5145,12 @@ export default function App() {
                                 onClick={() => handleCreateSmartStrategy(undefined, true)}
                                 disabled={agentSubmitting || agentEvolvingSolo || !agentContent.trim()}
                                 className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white shadow-lg shadow-cyan-600/20 flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                                title="Self-mutate this Pine Script in complete isolation across 1m, 15m, 30m, and 60m candles and promote the best timeframe"
+                                title="Self-mutate this Pine Script in complete isolation across 15m, 30m, 1h, 2h, and 4h candles and promote the best timeframe"
                               >
                                 {agentEvolvingSolo ? (
                                   <>
                                     <RefreshCw size={14} className="animate-spin" />
-                                    EVOLVING SOLO OMNI-TF (1M/15M/30M/60M)...
+                                    EVOLVING SOLO OMNI-TF (15M/30M/1H/2H/4H)...
                                   </>
                                 ) : (
                                   <>
@@ -5038,12 +5226,12 @@ export default function App() {
                               </div>
                             </div>
 
-                            {/* 4-Timeframe Omni Breakdown Table (1m, 15m, 30m, 60m) */}
+                            {/* 5-Timeframe Omni Breakdown Table (15m, 30m, 1h, 2h, 4h) */}
                             {agentFeedback.omniBreakdown && agentFeedback.omniBreakdown.length > 0 && (
                               <div className="bg-[#060911] rounded-xl border border-slate-800 overflow-hidden">
                                 <div className="px-3 py-1.5 bg-slate-900/70 border-b border-slate-800 flex items-center justify-between">
                                   <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-300">
-                                    Omni-Timeframe Empirical Breakdown (1m • 15m • 30m • 60m)
+                                    Omni-Timeframe Empirical Breakdown (15m • 30m • 1h • 2h • 4h)
                                   </span>
                                   <span className="text-[10px] font-mono text-slate-400">
                                     BTC/USDT + ETH/USDT + SOL/USDT Combined
@@ -5360,7 +5548,7 @@ export default function App() {
                               TRANSMITTING METRIC VECTORS TO CARBON QUANT ENGINE...
                             </span>
                             <span className="text-[10px] text-slate-500 mt-1 block">
-                              Auditing KuCoin 1m/15m/30m/60m edge, drawdown vectors, and Solo Pine lineages...
+                              Auditing KuCoin 15m/30m/1h/2h/4h edge, drawdown vectors, and Solo Pine lineages...
                             </span>
                           </div>
                         </div>
@@ -5531,7 +5719,7 @@ export default function App() {
                                       </span>
                                     )}
                                     {(strat.isolated_lineage || strat.pine_source || strat.category?.toLowerCase().includes('pine')) && autoEvolveActive && (
-                                      <span className="text-[9px] font-mono font-bold text-cyan-200 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-500/35 flex items-center gap-1" title="Auto-evolves its own generations (Solo Gen 1.0 -> 2.0 -> 3.0...) in complete isolation across Omni-Timeframes (1m, 15m, 30m, 60m)">
+                                      <span className="text-[9px] font-mono font-bold text-cyan-200 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-500/35 flex items-center gap-1" title="Auto-evolves its own generations (Solo Gen 1.0 -> 2.0 -> 3.0...) in complete isolation across Omni-Timeframes (15m, 30m, 1h, 2h, 4h)">
                                         <Dna size={10} className="text-cyan-400 animate-pulse" />
                                         SOLO AUTO-EVOLVE: ON
                                       </span>
@@ -5566,9 +5754,16 @@ export default function App() {
                                     <Award size={12} className="text-indigo-400" />
                                     STRATEGY SUCCESS SCORE
                                   </span>
-                                  <span className="text-sm font-display font-black text-white font-mono">
-                                    <span className="text-emerald-400 text-base">{score.toFixed(1)}</span>
-                                    <span className="text-slate-500 text-xs"> / 100</span>
+                                  <span className="text-sm font-display font-black text-white font-mono flex items-center gap-2">
+                                    {typeof strat.peak_score === 'number' && strat.peak_score > score + 0.2 && (
+                                      <span className="text-[9px] font-mono font-bold text-amber-300/90 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/25" title="Historical peak score achieved by this lineage">
+                                        PEAK {strat.peak_score.toFixed(1)}
+                                      </span>
+                                    )}
+                                    <span>
+                                      <span className="text-emerald-400 text-base">{score.toFixed(1)}</span>
+                                      <span className="text-slate-500 text-xs"> / 100</span>
+                                    </span>
                                   </span>
                                 </div>
 
@@ -5661,7 +5856,7 @@ export default function App() {
                                         onClick={() => handleEvolveSoloStrategy(strat.id)}
                                         disabled={evolvingSoloStrategyId === strat.id || testingStrategyId === strat.id}
                                         className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-300 border border-cyan-500/35 flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                        title="Evolve this strategy individually across 1m, 15m, 30m & 60m timeframes without compiling with any other strategy generation"
+                                        title="Evolve this strategy individually across 15m, 30m, 1h, 2h & 4h timeframes without compiling with any other strategy generation"
                                       >
                                         {evolvingSoloStrategyId === strat.id ? (
                                           <>
@@ -5721,7 +5916,7 @@ export default function App() {
                                   </div>
                                 )}
 
-                                {/* Omni-Timeframe Breakdown Table (1m, 15m, 30m, 60m Win Rates) on Card */}
+                                {/* Omni-Timeframe Breakdown Table (15m, 30m, 1h, 2h, 4h Win Rates) on Card */}
                                 {((strategyTestResultsMap[strat.id]?.omniBreakdown && strategyTestResultsMap[strat.id].omniBreakdown!.length > 0) ||
                                   (strat.omni_timeframe_results && strat.omni_timeframe_results.length > 0)) && (() => {
                                   const omniRows = strategyTestResultsMap[strat.id]?.omniBreakdown || strat.omni_timeframe_results || [];
@@ -5729,7 +5924,7 @@ export default function App() {
                                     <div className="mt-2 bg-[#060911] border border-cyan-500/25 rounded-xl overflow-hidden">
                                       <div className="px-2.5 py-1 bg-cyan-950/25 border-b border-slate-800/80 flex items-center justify-between">
                                         <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-cyan-300">
-                                          Omni-Timeframe Matrix (1m • 15m • 30m • 60m)
+                                          Omni-Timeframe Matrix (15m • 30m • 1h • 2h • 4h)
                                         </span>
                                         <span className="text-[9px] font-mono text-slate-400">
                                           Solo Gen {strat.generation}.0 • Isolated
@@ -6063,33 +6258,97 @@ export default function App() {
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#1e293b]/40 pb-3 gap-2">
                     <div>
-                      <h3 className="text-sm font-display font-bold text-white flex items-center gap-2">
-                        Hermes AI Strategic Analyst
-                      </h3>
-                      <p className="text-xs text-[#94a3b8]">Run deep audits on closed signal performance and receive strategic advice</p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-display font-bold text-white flex items-center gap-2">
+                          Hermes AI Strategic Analyst
+                        </h3>
+                        <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[9px] font-mono font-bold border border-emerald-500/25">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          AUTO-AUDIT LIVE
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#94a3b8]">Autonomously audits closed trades, tracks Solo Pine Omni-TF evolution, and syncs intelligence to the Gemini Tab</p>
                     </div>
                     
                     <button
-                      onClick={triggerAnalystBatch}
-                      disabled={analystInProgress || unanalyzedCount === 0}
-                      className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-[#6366f1] hover:from-indigo-700 hover:to-indigo-500 rounded-lg text-xs text-white font-bold flex items-center gap-1.5 shadow-md active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
+                      onClick={() => triggerAnalystBatch(unanalyzedCount === 0)}
+                      disabled={analystInProgress}
+                      className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-[#6366f1] hover:from-indigo-700 hover:to-indigo-500 rounded-lg text-xs text-white font-bold flex items-center gap-1.5 shadow-md active:scale-95 disabled:opacity-50 transition-all cursor-pointer shrink-0"
                     >
                       {analystInProgress ? (
                         <>
                           <RefreshCw size={12} className="animate-spin" />
                           RUNNING DEEP AUDIT...
                         </>
-                      ) : (
+                      ) : unanalyzedCount > 0 ? (
                         <>
                           <Brain size={12} />
-                          AUDIT {unanalyzedCount} CLOSED TRADES
+                          AUDIT {unanalyzedCount} NEW TRADE{unanalyzedCount === 1 ? '' : 'S'}
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={12} />
+                          RUN LIVE SYSTEM & PINE AUDIT
                         </>
                       )}
                     </button>
                   </div>
 
-                  {/* AI Brain Synch & Carbon Auto-Reasoning Dashboard */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-2 mt-2">
+                  {/* AI Analyst Active Task Pipeline */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
+                    {(aiEngineStatus?.analyst_tasks || [
+                      {
+                        id: 'trade_audit',
+                        label: 'Closed Trade Post-Mortems',
+                        status: unanalyzedCount === 0 ? 'synced' : 'active',
+                        detail: `${signals.filter(s => s.outcome === 'win' || s.outcome === 'loss').length - unanalyzedCount}/${signals.filter(s => s.outcome === 'win' || s.outcome === 'loss').length} closed trades audited`
+                      },
+                      {
+                        id: 'solo_pine_oversight',
+                        label: 'Solo Pine Omni-TF Oversight',
+                        status: 'active',
+                        detail: `${strategies.filter(s => s.isolated_lineage || Boolean(s.pine_source)).length} isolated Pine lineage(s) active`
+                      },
+                      {
+                        id: 'threshold_calibration',
+                        label: 'Adaptive Risk & Threshold Audit',
+                        status: 'synced',
+                        detail: `Score ≥ ${currentThresholds?.min_score ?? 6}/10 • ML ≥ ${Math.round((currentThresholds?.min_win_probability ?? 0.72) * 100)}%`
+                      },
+                      {
+                        id: 'gemini_brain_sync',
+                        label: 'Gemini Tab Cognitive Sync',
+                        status: machineBrainIntel ? 'synced' : 'active',
+                        detail: machineBrainIntel ? 'Shared Cognitive Core synced' : 'Auto-syncs on next audit'
+                      }
+                    ]).map((task) => (
+                      <div
+                        key={task.id}
+                        className="p-3 bg-slate-950/60 rounded-xl border border-[#1e293b]/70 flex flex-col gap-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-mono font-bold text-white uppercase tracking-wide truncate">
+                            {task.label}
+                          </span>
+                          <span
+                            className={`text-[8px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${
+                              task.status === 'synced'
+                                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                                : task.status === 'active'
+                                ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25'
+                                : 'bg-slate-800/80 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            {task.status === 'synced' ? 'SYNCED' : task.status === 'active' ? 'ACTIVE' : 'READY'}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 font-mono leading-snug">{task.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* AI Brain Synch & Gemini Core Dashboard */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="p-4 bg-slate-950/60 rounded-xl border border-indigo-500/20 shadow-lg relative overflow-hidden">
                       <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-600/10 rounded-full blur-2xl pointer-events-none" />
                       <div className="flex justify-between items-start mb-3">
@@ -6099,24 +6358,26 @@ export default function App() {
                         </div>
                         <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[9px] font-mono font-bold border border-emerald-500/20">
                            <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                           {aiEngineStatus?.api_key_configured ? 'CARBON LIVE SYNCED' : 'LOCAL QUANT SYNCED'}
+                           {aiEngineStatus?.api_key_configured ? 'GEMINI 4 LIVE SYNCED' : 'LOCAL QUANT SYNCED'}
                         </span>
                       </div>
                       
                       <div className="flex flex-col gap-1.5 mt-1">
                         <div className="flex items-center justify-between p-1.5 rounded bg-slate-900/50 border border-slate-800 text-[10px] font-mono">
-                          <span className="text-slate-400">Synced Ledger</span>
+                          <span className="text-slate-400">Audited Ledger</span>
                           <span className="text-indigo-300 font-bold">
-                            {aiEngineStatus?.synced_trades_count ?? signals.filter(s => s.outcome === 'win' || s.outcome === 'loss').length} Closed • {aiEngineStatus?.active_strategies_count ?? strategies.filter(s => s.enabled).length} Active Models ({aiEngineStatus?.solo_pine_count ?? strategies.filter(s => s.isolated_lineage).length} Solo Pine)
+                            {aiEngineStatus?.analyzed_trades_count ?? insights.length}/{aiEngineStatus?.synced_trades_count ?? signals.filter(s => s.outcome === 'win' || s.outcome === 'loss').length} Closed • {aiEngineStatus?.active_strategies_count ?? strategies.filter(s => s.enabled).length} Models ({aiEngineStatus?.solo_pine_count ?? strategies.filter(s => s.isolated_lineage).length} Solo Pine)
                           </span>
                         </div>
                         <div className="flex items-center justify-between p-1.5 rounded bg-slate-900/50 border border-slate-800 text-[10px] font-mono">
-                          <span className="text-slate-400">Last Backend Sync</span>
+                          <span className="text-slate-400">Last Analyst Audit</span>
                           <span className="text-emerald-300 font-bold">
-                            {aiEngineStatus?.last_sync_at ? new Date(aiEngineStatus.last_sync_at).toLocaleTimeString() : engineState.lastScanTime}
+                            {aiEngineStatus?.last_analyst_run_at
+                              ? new Date(aiEngineStatus.last_analyst_run_at).toLocaleTimeString()
+                              : (aiEngineStatus?.last_sync_at ? new Date(aiEngineStatus.last_sync_at).toLocaleTimeString() : engineState.lastScanTime)}
                           </span>
                         </div>
-                        <p className="text-[9px] text-slate-500 leading-tight mt-0.5">Live signals, KuCoin multi-TF candles, adaptive thresholds, and Solo Pine lineages stay synced to backend storage.</p>
+                        <p className="text-[9px] text-slate-500 leading-tight mt-0.5">Every resolved signal triggers an autonomous post-mortem and pushes updated directives directly into the Gemini Tab.</p>
                       </div>
                     </div>
 
@@ -6125,7 +6386,7 @@ export default function App() {
                       <div className="flex justify-between items-start mb-3">
                         <div className="flex items-center gap-2">
                            <Cpu size={16} className="text-teal-400" />
-                           <h4 className="font-display font-bold text-xs text-white uppercase tracking-wider">Gemini 4 Carbon Core</h4>
+                           <h4 className="font-display font-bold text-xs text-white uppercase tracking-wider">Gemini 4 Reasoning Core</h4>
                         </div>
                         <span className="px-2 py-0.5 rounded bg-teal-500/10 text-teal-400 text-[9px] font-mono font-bold border border-teal-500/20">
                            {aiEngineStatus?.model_id?.toUpperCase() || 'GEMINI-4-CARBON'}
@@ -6140,39 +6401,61 @@ export default function App() {
                            </span>
                          </div>
                          <div className="flex items-center justify-between p-1.5 rounded bg-slate-900/50 border border-slate-800">
-                           <span className="text-[10px] font-mono text-slate-400">Thinking & Chain</span>
+                           <span className="text-[10px] font-mono text-slate-400">Thinking & Guardrails</span>
                            <span className="text-[10px] font-mono font-bold text-slate-300">
                              {aiEngineStatus?.reasoning_level || 'HIGH (Carbon Deep)'} • ML ≥ {Math.round((currentThresholds?.min_win_probability || 0.72) * 100)}%
                            </span>
                          </div>
                          <p className="text-[9px] text-slate-500 leading-tight mt-0.5">
-                           Fallback chain: {(aiEngineStatus?.fallback_chain || ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen']).join(' → ')}
+                           Fallback chain: {(aiEngineStatus?.fallback_chain || ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen']).join(' → ')}
                          </p>
+                         {aiEngineStatus?.last_fallback_reason && (
+                           <p className="text-[9px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 leading-tight mt-0.5 truncate" title={aiEngineStatus.last_fallback_reason}>
+                             Local Quant Gate active: {aiEngineStatus.last_fallback_reason}
+                           </p>
+                         )}
                       </div>
                     </div>
                   </div>
 
                   {/* Gemini Report Card */}
                   {geminiReport && (
-                    <div className="p-4 bg-slate-950/60 rounded-xl border border-indigo-500/20 shadow-xl mb-3">
-                      <div className="flex items-center justify-between border-b border-[#1e293b]/50 pb-2.5 mb-3">
+                    <div className="p-4 bg-slate-950/60 rounded-xl border border-indigo-500/20 shadow-xl mb-1">
+                      <div className="flex items-center justify-between border-b border-[#1e293b]/50 pb-2.5 mb-3 gap-2 flex-wrap">
                         <div className="flex items-center gap-2">
                           <Sparkles size={16} className="text-indigo-400 animate-pulse" />
                           <h4 className="font-display font-bold text-xs text-white uppercase tracking-wider">
                             {aiEngineStatus?.display_name || 'Gemini 4 Carbon'} Strategic Report {recentBatchId ? `(Batch #${recentBatchId})` : ''}
                           </h4>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            dismissedBatchIdRef.current = recentBatchId;
-                            setGeminiReport(null);
-                          }}
-                          className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800/40 cursor-pointer"
-                          title="Dismiss Report"
-                        >
-                          <X size={14} />
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('brain');
+                              sendBrainMessage(
+                                undefined,
+                                `Deep-dive on the latest AI Analyst Strategic Report (Batch #${recentBatchId || 'latest'}): break down the top 2 parameter or threshold actions we should apply right now without breaking Solo Pine isolation.`
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300 flex items-center gap-1 transition-all cursor-pointer"
+                            title="Open this report in the Gemini Tab for interactive Q&A"
+                          >
+                            <Cpu size={11} />
+                            DISCUSS IN GEMINI TAB
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dismissedBatchIdRef.current = recentBatchId;
+                              setGeminiReport(null);
+                            }}
+                            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800/40 cursor-pointer"
+                            title="Dismiss Report"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
                       </div>
                       <div className="text-xs text-slate-300 leading-relaxed space-y-1.5 font-sans" id="gemini-report-body">
                         {renderCustomMarkdown(geminiReport)}
@@ -6181,12 +6464,12 @@ export default function App() {
                   )}
 
                   <div className="flex flex-col gap-3">
-                    <h4 className="text-xs uppercase font-mono tracking-wider font-bold text-slate-400">Analyst Ledger (Closed Trades Audit)</h4>
+                    <h4 className="text-xs uppercase font-mono tracking-wider font-bold text-slate-400">Analyst Ledger (Closed Trades Post-Mortem)</h4>
                     
                     {insights.length === 0 ? (
                       <div className="flex flex-col items-center justify-center py-10 text-slate-600 gap-3 border border-dashed border-[#1e293b]/40 rounded-xl">
                         <TerminalIcon size={24} className="text-slate-700" />
-                        <p className="text-xs">No analysis logged. Run an AI audit batch above!</p>
+                        <p className="text-xs">No trade post-mortems yet. Run a Live System & Pine Audit above or wait for the next live signal to resolve.</p>
                       </div>
                     ) : (
                       <div className="flex flex-col gap-3" id="insights-ledger">
@@ -6902,23 +7185,35 @@ export default function App() {
                 </motion.div>
               )}
 
-              {/* TAB 6: AI BRAIN CHAT */}
-              {activeTab === 'brain' && (
+              {/* TAB 6: GEMINI 4 NEURAL COMMAND CENTER */}
+              {activeTab === 'brain' && (() => {
+                const soloPineList = strategies.filter(s => s.isolated_lineage || Boolean(s.pine_source));
+                const leadSoloPine = soloPineList[0];
+                const closedSignals = signals.filter(s => s.outcome === 'win' || s.outcome === 'loss');
+                const closedWins = closedSignals.filter(s => s.outcome === 'win').length;
+                const liveWinRate = closedSignals.length > 0 ? Math.round((closedWins / closedSignals.length) * 100) : 0;
+
+                return (
                 <motion.div
                   key="brain-chat"
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -10 }}
                   transition={{ duration: 0.15 }}
-                  className="flex flex-col h-[650px] xl:h-[750px] gap-4 animate-fade-in"
+                  className="flex flex-col h-[680px] xl:h-[780px] gap-4 animate-fade-in"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#1e293b]/40 pb-3 gap-2 shrink-0">
                     <div>
-                      <h3 className="text-sm font-display font-bold text-white flex items-center gap-2">
-                        <Cpu size={14} className="text-indigo-400 animate-pulse" />
-                        Hermes AI Brain Terminal
-                      </h3>
-                      <p className="text-xs text-[#94a3b8]">Direct neural connection and cognitive chat with the quantitative brain core</p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-display font-bold text-white flex items-center gap-2">
+                          <Cpu size={14} className="text-indigo-400 animate-pulse" />
+                          Gemini 4 Neural Command Center
+                        </h3>
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300 uppercase">
+                          {aiEngineStatus?.model_id || preferredGeminiModel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#94a3b8]">Live neural interface synced with AI Analyst post-mortems, Solo Pine Omni-TF lineages, and 1.5s Spot telemetry</p>
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
@@ -6928,7 +7223,7 @@ export default function App() {
                         title="Download a full JSON backup of the brain configuration"
                       >
                         <Download size={12} className="text-indigo-400" />
-                        <span>EXPORT BRAIN</span>
+                        <span>EXPORT</span>
                       </button>
 
                       <button
@@ -6937,48 +7232,70 @@ export default function App() {
                         title="Restore or import a JSON brain configuration file"
                       >
                         <Upload size={12} className="text-purple-400" />
-                        <span>IMPORT BRAIN</span>
+                        <span>IMPORT</span>
                       </button>
 
-                      <div className="flex items-center gap-1.5 bg-[#05070f] px-2.5 py-1 rounded-lg border border-slate-800">
+                      <div className="flex items-center gap-1.5 bg-[#05070f] px-2.5 py-1 rounded-lg border border-emerald-500/30">
                         <span className="flex h-2 w-2 relative">
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                           <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                         </span>
-                        <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-widest font-bold">Brain Online</span>
+                        <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-widest font-bold">Live Synced</span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Neural metrics header */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#070b13]/80 p-3 rounded-xl border border-[#1e293b]/40 text-xs font-mono shrink-0">
-                    <div className="p-2 bg-slate-900/30 rounded-lg border border-slate-800/40">
-                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Brain Architecture</span>
-                      <span className="text-white font-semibold">XGBoost & Genetic AI</span>
+                  {/* Live Neural & Engine Telemetry Strip */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 bg-[#070b13]/80 p-3 rounded-xl border border-[#1e293b]/40 text-xs font-mono shrink-0">
+                    <div className="p-2.5 bg-slate-900/40 rounded-lg border border-indigo-500/20">
+                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Active Gemini Core</span>
+                      <span className="text-indigo-300 font-bold block truncate">
+                        {aiEngineStatus?.display_name || 'Gemini 4 Carbon'}
+                      </span>
+                      <span className="text-[9px] text-slate-400 block truncate" title={aiEngineStatus?.last_fallback_reason || undefined}>
+                        {aiEngineStatus?.last_fallback_reason
+                          ? `Local Fallback: ${aiEngineStatus.last_fallback_reason}`
+                          : (aiEngineStatus?.reasoning_level || 'HIGH (Carbon Deep)')}
+                      </span>
                     </div>
-                    <div className="p-2 bg-slate-900/30 rounded-lg border border-slate-800/40">
-                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Sync Modality</span>
-                      <span className="text-indigo-400 font-semibold">Full Stack API</span>
+                    <div className="p-2.5 bg-slate-900/40 rounded-lg border border-emerald-500/20">
+                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Live Spot Feed</span>
+                      <span className="text-emerald-400 font-bold block truncate">
+                        {marketFeedMeta.source} • {marketFeedMeta.latencyMs !== null ? `${marketFeedMeta.latencyMs}ms` : 'LIVE'}
+                      </span>
+                      <span className="text-[9px] text-slate-400 block truncate">
+                        Autonomous 1.5s Stream
+                      </span>
                     </div>
-                    <div className="p-2 bg-slate-900/30 rounded-lg border border-slate-800/40">
-                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Entropy State</span>
-                      <span className="text-emerald-400 font-semibold">Stable (Optimal)</span>
+                    <div className="p-2.5 bg-slate-900/40 rounded-lg border border-teal-500/20">
+                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Solo Pine Auto-Evolve</span>
+                      <span className="text-teal-300 font-bold block truncate">
+                        {leadSoloPine ? `Solo Gen ${leadSoloPine.generation}.0 (${leadSoloPine.optimal_timeframe || 'Omni'})` : `${strategies.filter(s => s.enabled).length} Pool Models`}
+                      </span>
+                      <span className="text-[9px] text-slate-400 block truncate">
+                        {soloPineList.length} Isolated • Zero Crossover
+                      </span>
                     </div>
-                    <div className="p-2 bg-slate-900/30 rounded-lg border border-slate-800/40">
-                      <span className="text-slate-500 block text-[9px] uppercase font-bold">Neural Core Sync</span>
-                      <span className="text-purple-300 font-semibold">100% Realtime</span>
+                    <div className="p-2.5 bg-slate-900/40 rounded-lg border border-purple-500/20">
+                      <span className="text-slate-500 block text-[9px] uppercase font-bold">AI Analyst & Memory</span>
+                      <span className="text-purple-300 font-bold block truncate">
+                        {aiEngineStatus?.analyzed_trades_count ?? insights.length}/{closedSignals.length} Audited • {liveWinRate}% WR
+                      </span>
+                      <span className="text-[9px] text-slate-400 block truncate">
+                        {machineBrainIntel ? 'Cognitive Core Synced' : 'Memory Ready'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Two-column layout: Quick Directives on left & Chat on right */}
+                  {/* Two-column layout: Controls & Quick Directives on left, Chat on right */}
                   <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-4">
-                    {/* Sample Queries Sidebar */}
+                    {/* Sidebar */}
                     <div className="w-full md:w-72 flex flex-col gap-2.5 bg-[#070a14] p-3 rounded-xl border border-[#1e293b]/40 shrink-0 md:h-full overflow-y-auto">
                       
-                      {/* AI Brain Routing & Proxy Configuration */}
-                      <div className="border-b border-[#1e293b]/40 pb-3 mb-2 flex flex-col gap-2">
+                      {/* AI Brain Routing & Gemini 4 Model Selector */}
+                      <div className="border-b border-[#1e293b]/40 pb-3 mb-1 flex flex-col gap-2">
                         <span className="text-[10px] font-mono font-bold text-indigo-400 uppercase tracking-wider block">
-                          AI Neural Router
+                          Gemini 4 Neural Router
                         </span>
                         
                         <div className="flex bg-[#03060c] p-0.5 rounded-lg border border-[#1e293b]/40">
@@ -6994,7 +7311,7 @@ export default function App() {
                                 : 'text-slate-400 hover:text-white hover:bg-slate-900/40'
                             }`}
                           >
-                            GEMINI
+                            GEMINI 4
                           </button>
                           <button
                             type="button"
@@ -7008,114 +7325,138 @@ export default function App() {
                                 : 'text-slate-400 hover:text-white hover:bg-slate-900/40'
                             }`}
                           >
-                            BIG PICKLE
+                            CUSTOM
                           </button>
                         </div>
+
+                        {/* Gemini 4 Tier Selector */}
+                        {aiProvider === 'gemini' && (
+                          <div className="flex flex-col gap-1.5">
+                            <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-wider">
+                              Preferred Reasoning Tier
+                            </span>
+                            <div className="grid grid-cols-3 gap-1">
+                              {[
+                                { id: 'gemini-4-carbon', label: 'Carbon', sub: 'Deep' },
+                                { id: 'gemini-4-neon', label: 'Neon', sub: 'Pro' },
+                                { id: 'gemini-4-hydrogen', label: 'Hydrogen', sub: 'Fast' }
+                              ].map((tier) => (
+                                <button
+                                  key={tier.id}
+                                  type="button"
+                                  disabled={savingConfig}
+                                  onClick={() => {
+                                    setPreferredGeminiModel(tier.id);
+                                    updateBrainConfig('gemini', undefined, tier.id);
+                                  }}
+                                  className={`py-1.5 px-1 rounded-lg border text-center transition-all cursor-pointer ${
+                                    preferredGeminiModel === tier.id
+                                      ? 'bg-indigo-600/25 border-indigo-400 text-white shadow-sm'
+                                      : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                                  }`}
+                                >
+                                  <span className="block text-[10px] font-mono font-bold leading-none">{tier.label}</span>
+                                  <span className="block text-[8px] font-mono text-slate-400 mt-0.5">{tier.sub}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                         {/* Active Provider Indicator Badge */}
                         <div className="p-2 bg-slate-950/60 rounded-lg border border-slate-900 flex flex-col gap-1 text-[10px] font-mono">
                           <span className="text-slate-500 text-[8px] uppercase font-bold block">Active Endpoint Router</span>
                           <span className={`font-bold flex items-center gap-1 uppercase ${aiProvider === 'gemini' ? 'text-indigo-400' : 'text-amber-400'}`}>
-                            <span className={`w-1 h-1 rounded-full ${aiProvider === 'gemini' ? 'bg-indigo-400 animate-pulse' : 'bg-amber-400 animate-pulse'}`}></span>
+                            <span className={`w-1.5 h-1.5 rounded-full ${aiProvider === 'gemini' ? 'bg-indigo-400 animate-pulse' : 'bg-amber-400 animate-pulse'}`}></span>
                             {aiProvider === 'gemini' ? (aiEngineStatus?.display_name || 'GEMINI 4 CARBON API') : 'CUSTOM BIG PICKLE'}
                           </span>
                         </div>
 
-                        {/* SOCKS5 / Proxy Options Header */}
-                        <div className="flex flex-col gap-1.5 mt-1 bg-slate-950/40 p-2.5 rounded-lg border border-[#1e293b]/25">
-                          <span className="text-[9px] font-mono font-bold text-slate-400 uppercase tracking-widest block border-b border-indigo-950/30 pb-1">
-                            Big Pickle Config
-                          </span>
-                          
-                          <div className="flex flex-col gap-1 text-[10px]">
-                            <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">Custom API Endpoint</label>
-                            <input
-                              type="text"
-                              value={bigpickleConfig.endpoint}
-                              onChange={(e) => setBigpickleConfig(prev => ({ ...prev, endpoint: e.target.value }))}
-                              placeholder="https://api..."
-                              className="w-full px-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[10px] font-mono focus:outline-none focus:border-amber-500"
-                            />
-                          </div>
+                        {/* External Custom Router Config (Only shown when Custom selected) */}
+                        {aiProvider === 'bigpickle' && (
+                          <div className="flex flex-col gap-1.5 mt-1 bg-slate-950/40 p-2.5 rounded-lg border border-[#1e293b]/25">
+                            <span className="text-[9px] font-mono font-bold text-slate-400 uppercase tracking-widest block border-b border-indigo-950/30 pb-1">
+                              Custom Endpoint Config
+                            </span>
+                            
+                            <div className="flex flex-col gap-1 text-[10px]">
+                              <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">Endpoint URL</label>
+                              <input
+                                type="text"
+                                value={bigpickleConfig.endpoint}
+                                onChange={(e) => setBigpickleConfig(prev => ({ ...prev, endpoint: e.target.value }))}
+                                placeholder="https://api..."
+                                className="w-full px-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[10px] font-mono focus:outline-none focus:border-amber-500"
+                              />
+                            </div>
 
-                          <div className="flex flex-col gap-1 text-[10px]">
-                            <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">API Authorization Key</label>
-                            <input
-                              type="password"
-                              value={bigpickleConfig.api_key}
-                              onChange={(e) => setBigpickleConfig(prev => ({ ...prev, api_key: e.target.value }))}
-                              placeholder="sk-..."
-                              className="w-full px-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[10px] font-mono focus:outline-none focus:border-amber-500"
-                            />
-                          </div>
+                            <div className="flex flex-col gap-1 text-[10px]">
+                              <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">Custom Model</label>
+                              <input
+                                type="text"
+                                value={bigpickleConfig.model}
+                                onChange={(e) => setBigpickleConfig(prev => ({ ...prev, model: e.target.value }))}
+                                placeholder="model-name"
+                                className="w-full px-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[10px] font-mono focus:outline-none focus:border-amber-500"
+                              />
+                            </div>
 
-                          <div className="flex flex-col gap-1 text-[10px]">
-                            <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">Custom AI Model</label>
-                            <input
-                              type="text"
-                              value={bigpickleConfig.model}
-                              onChange={(e) => setBigpickleConfig(prev => ({ ...prev, model: e.target.value }))}
-                              placeholder="model-name"
-                              className="w-full px-2 py-1 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[10px] font-mono focus:outline-none focus:border-amber-500"
-                            />
-                          </div>
+                            <div className="flex items-center justify-between mt-1 pt-1.5 border-t border-[#1e293b]/20">
+                              <span className="text-slate-400 font-mono text-[9px]">Route via SOCKS5 Proxy</span>
+                              <button
+                                type="button"
+                                onClick={() => setBigpickleConfig(prev => ({ ...prev, use_socks5: !prev.use_socks5 }))}
+                                className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold transition-colors ${
+                                  bigpickleConfig.use_socks5 
+                                    ? 'bg-amber-600/20 text-amber-400 border border-amber-500/30' 
+                                    : 'bg-slate-800 text-slate-400 border border-slate-700/50'
+                                }`}
+                              >
+                                {bigpickleConfig.use_socks5 ? "ON" : "OFF"}
+                              </button>
+                            </div>
 
-                          {/* SOCKS5 Proxy Settings */}
-                          <div className="flex items-center justify-between mt-1 pt-1.5 border-t border-[#1e293b]/20">
-                            <span className="text-slate-400 font-mono text-[9px]">Route via SOCKS5 Proxy</span>
+                            {bigpickleConfig.use_socks5 && (
+                              <div className="flex gap-1.5 mt-1">
+                                <div className="flex-1 flex flex-col gap-0.5">
+                                  <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">SOCKS Host</label>
+                                  <input
+                                    type="text"
+                                    value={bigpickleConfig.socks5_host}
+                                    onChange={(e) => setBigpickleConfig(prev => ({ ...prev, socks5_host: e.target.value }))}
+                                    placeholder="127.0.0.1"
+                                    className="w-full px-2 py-0.5 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[9px] font-mono focus:outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                                <div className="w-16 flex flex-col gap-0.5">
+                                  <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">Port</label>
+                                  <input
+                                    type="number"
+                                    value={bigpickleConfig.socks5_port}
+                                    onChange={(e) => setBigpickleConfig(prev => ({ ...prev, socks5_port: parseInt(e.target.value, 10) || 1080 }))}
+                                    placeholder="1080"
+                                    className="w-full px-2 py-0.5 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[9px] font-mono focus:outline-none focus:border-amber-500"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
                             <button
                               type="button"
-                              onClick={() => setBigpickleConfig(prev => ({ ...prev, use_socks5: !prev.use_socks5 }))}
-                              className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold transition-colors ${
-                                bigpickleConfig.use_socks5 
-                                  ? 'bg-amber-600/20 text-amber-400 border border-amber-500/30' 
-                                  : 'bg-slate-800 text-slate-400 border border-slate-700/50'
-                              }`}
+                              onClick={() => updateBrainConfig(aiProvider)}
+                              disabled={savingConfig}
+                              className="w-full mt-2 py-1 px-2 bg-slate-900 hover:bg-slate-800 text-amber-400 disabled:text-amber-800 rounded font-bold text-[9px] font-mono border border-amber-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer"
                             >
-                              {bigpickleConfig.use_socks5 ? "ON" : "OFF"}
+                              {savingConfig ? "Saving Config..." : "Apply Custom Settings"}
                             </button>
                           </div>
-
-                          {bigpickleConfig.use_socks5 && (
-                            <div className="flex gap-1.5 mt-1">
-                              <div className="flex-1 flex flex-col gap-0.5">
-                                <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">SOCKS Host</label>
-                                <input
-                                  type="text"
-                                  value={bigpickleConfig.socks5_host}
-                                  onChange={(e) => setBigpickleConfig(prev => ({ ...prev, socks5_host: e.target.value }))}
-                                  placeholder="127.0.0.1"
-                                  className="w-full px-2 py-0.5 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[9px] font-mono focus:outline-none focus:border-amber-500"
-                                />
-                              </div>
-                              <div className="w-16 flex flex-col gap-0.5">
-                                <label className="text-slate-500 font-mono text-[8px] uppercase font-bold">Port</label>
-                                <input
-                                  type="number"
-                                  value={bigpickleConfig.socks5_port}
-                                  onChange={(e) => setBigpickleConfig(prev => ({ ...prev, socks5_port: parseInt(e.target.value, 10) || 1080 }))}
-                                  placeholder="1080"
-                                  className="w-full px-2 py-0.5 bg-slate-900 border border-slate-800 rounded text-slate-200 text-[9px] font-mono focus:outline-none focus:border-amber-500"
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => updateBrainConfig(aiProvider)}
-                            disabled={savingConfig}
-                            className="w-full mt-2 py-1 px-2 bg-slate-900 hover:bg-slate-800 text-amber-400 disabled:text-amber-800 rounded font-bold text-[9px] font-mono border border-amber-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer"
-                          >
-                            {savingConfig ? "Saving Config..." : "Apply Custom AI Settings"}
-                          </button>
-                        </div>
+                        )}
                       </div>
 
                       {/* Machine Brain Cognitive Core Feeder */}
-                      <div className="border-b border-[#1e293b]/40 pb-3 mb-2 flex flex-col gap-2">
+                      <div className="border-b border-[#1e293b]/40 pb-3 mb-1 flex flex-col gap-2">
                         <span className="text-[10px] font-mono font-bold text-indigo-400 uppercase tracking-wider block">
-                          Machine Brain Core
+                          Shared Cognitive Memory
                         </span>
                         
                         <button
@@ -7125,21 +7466,21 @@ export default function App() {
                           className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:from-indigo-900/50 disabled:to-violet-900/50 text-white rounded-lg font-bold text-[11px] font-sans transition-all flex items-center justify-center gap-2 shadow-[0_4px_12px_rgba(79,70,229,0.25)] active:scale-95 disabled:pointer-events-none cursor-pointer"
                         >
                           <Sparkles size={12} className={brainSyncLoading ? "animate-spin text-purple-200" : "animate-pulse text-indigo-200"} />
-                          {brainSyncLoading ? "Extracting Intel..." : "Feed Machine Brain"}
+                          {brainSyncLoading ? "Syncing Brain Core..." : "Sync Cognitive Memory"}
                         </button>
 
                         <div className="p-2 bg-slate-950/60 rounded-lg border border-slate-900 flex flex-col gap-1 text-[10px] font-mono">
-                          <span className="text-slate-500 text-[8px] uppercase font-bold block">Feeder Status</span>
+                          <span className="text-slate-500 text-[8px] uppercase font-bold block">Analyst ↔ Gemini Sync</span>
                           <span className={`${machineBrainIntel ? "text-emerald-400" : "text-amber-400"} font-bold flex items-center gap-1`}>
-                            <span className={`w-1 h-1 rounded-full ${machineBrainIntel ? "bg-emerald-400 animate-pulse" : "bg-amber-400"}`}></span>
-                            {machineBrainIntel ? "INTELLIGENCE SEEDED" : "EMPTY CORE MEMORY"}
+                            <span className={`w-1.5 h-1.5 rounded-full ${machineBrainIntel ? "bg-emerald-400 animate-pulse" : "bg-amber-400"}`}></span>
+                            {machineBrainIntel ? "INTELLIGENCE SYNCED" : "READY TO SYNC"}
                           </span>
                         </div>
 
                         {machineBrainIntel && (
-                          <div className="flex flex-col gap-1.5 p-2 bg-[#03060c] rounded-lg border border-indigo-500/10 text-slate-300 font-sans text-[11px] leading-relaxed max-h-[140px] overflow-y-auto mt-1">
+                          <div className="flex flex-col gap-1.5 p-2 bg-[#03060c] rounded-lg border border-indigo-500/15 text-slate-300 font-sans text-[11px] leading-relaxed max-h-[150px] overflow-y-auto mt-1">
                             <span className="text-[9px] font-mono font-bold text-indigo-400 uppercase tracking-widest block border-b border-indigo-950/50 pb-1 mb-1">
-                              Cognitive Memory
+                              Active Cognitive Memory
                             </span>
                             <div className="whitespace-pre-wrap select-text text-slate-400 text-[10px] leading-snug">
                               {machineBrainIntel}
@@ -7148,22 +7489,38 @@ export default function App() {
                         )}
                       </div>
 
-                      <span className="text-[10px] font-mono font-bold text-slate-500 uppercase tracking-wider block border-b border-slate-900 pb-1.5 mb-1.5">
-                        Suggested Neural Queries
+                      <span className="text-[10px] font-mono font-bold text-slate-500 uppercase tracking-wider block border-b border-slate-900 pb-1.5 mb-1">
+                        Live Quant Directives
                       </span>
                       
                       {[
-                        { label: "Analyze Current Market Sentiment", query: "Can you analyze our current market sentiment indicator? Is it indicating conservative or aggressive entry, and why?" },
-                        { label: "Audit Active Strategies", query: "Audit our 3 active strategies: RSI-Reversion, BB-Breakout, and XGB-Alpha. Which one has the strongest Sharpe ratio and win rate?" },
-                        { label: "Propose Custom Strategy", query: "I want to build a new custom strategy entry filter. Can you suggest some mathematical entry rules for high volatility crypto breakouts?" },
-                        { label: "Evaluate Dynamic Thresholds", query: "Analyze our dynamic threshold tuning logs. Why are we shifting thresholds and what are the risk rewards?" },
-                        { label: "Review Latest Engine Logs", query: "Examine our current engine console logs and tell me if you spot any anomalies or warnings." }
+                        {
+                          label: "Audit Solo Pine Evolution",
+                          query: "Audit my isolated Solo Pine Script strategy lineages: evaluate their current Solo Gen progression, winning Omni-Timeframe (15m/30m/1h/2h/4h), RSI/BB/EMA parameters, and live win rate."
+                        },
+                        {
+                          label: "Review Latest AI Analyst Findings",
+                          query: "Summarize the latest AI Analyst Strategic Report and closed trade post-mortems. What are the highest-impact risk or entry adjustments right now?"
+                        },
+                        {
+                          label: "Inspect Live Feed & Signal Quality",
+                          query: "Evaluate our live KuCoin/Coinbase Spot feed prices, latency, active trading session, and market sentiment. Should we stay aggressive or tighten filters?"
+                        },
+                        {
+                          label: "Calibrate Adaptive Thresholds",
+                          query: "Review our current Adaptive Thresholds (Min Score, ML Win Prob Floor, BB Buffer, RSI Zone) against our live win rate and drawdown. Recommend exact numbers."
+                        },
+                        {
+                          label: "Generate New Pine Script v5",
+                          query: "Write a clean, ready-to-import TradingView //@version=5 Pine Script strategy tuned for current crypto session volatility and RSI/BB squeeze confluence."
+                        }
                       ].map((item, idx) => (
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => setBrainInput(item.query)}
-                          className="w-full text-left p-2.5 bg-[#0a0f1d] hover:bg-slate-900 rounded-lg border border-slate-900 hover:border-slate-800 transition-all cursor-pointer text-[11px] text-slate-300 hover:text-white flex items-start gap-2 group text-wrap break-words"
+                          disabled={brainLoading}
+                          onClick={() => sendBrainMessage(undefined, item.query)}
+                          className="w-full text-left p-2.5 bg-[#0a0f1d] hover:bg-slate-900 rounded-lg border border-slate-900 hover:border-indigo-500/40 transition-all cursor-pointer text-[11px] text-slate-300 hover:text-white flex items-start gap-2 group text-wrap break-words disabled:opacity-50"
                         >
                           <Sparkles size={12} className="text-indigo-400 shrink-0 mt-0.5 group-hover:scale-110 transition-transform" />
                           <span className="leading-tight">{item.label}</span>
@@ -7173,49 +7530,62 @@ export default function App() {
 
                     {/* Chat Area */}
                     <div className="flex-1 flex flex-col bg-[#070a14] rounded-xl border border-[#1e293b]/40 overflow-hidden h-full">
+                      {/* Chat Sub-Header */}
+                      <div className="px-4 py-2 bg-slate-950/70 border-b border-slate-900 flex items-center justify-between gap-2 shrink-0">
+                        <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
+                          <Zap size={11} className="text-indigo-400" />
+                          <span>Synced with Live Spot, Solo Pine & AI Analyst</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBrainMessages([
+                              {
+                                role: 'model',
+                                modelUsed: aiEngineStatus?.model_id || preferredGeminiModel,
+                                text: `### 🧠 Gemini 4 Session Reset\n\nConversation cleared. Live telemetry, Solo Pine Script lineages, and AI Analyst Cognitive Memory remain synced and active.`
+                              }
+                            ])
+                          }
+                          className="text-[10px] font-mono text-slate-400 hover:text-red-300 flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-900 transition-colors cursor-pointer"
+                          title="Clear chat history"
+                        >
+                          <Trash2 size={11} />
+                          Clear
+                        </button>
+                      </div>
+
                       {/* Messages Container */}
                       <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-4 scrollbar-thin">
                         {brainMessages.map((msg, idx) => (
                           <div
                             key={idx}
-                            className={`flex flex-col gap-1.5 max-w-[85%] ${
+                            className={`flex flex-col gap-1.5 max-w-[88%] ${
                               msg.role === 'user' ? 'self-end items-end' : 'self-start items-start'
                             }`}
                           >
-                            <span className="text-[9px] font-mono text-slate-500 uppercase tracking-widest px-1">
-                              {msg.role === 'user' ? 'Suite Operator' : 'Hermes Brain'}
-                            </span>
+                            <div className="flex items-center gap-2 px-1">
+                              <span className="text-[9px] font-mono text-slate-500 uppercase tracking-widest">
+                                {msg.role === 'user' ? 'Operator' : 'Hermes Gemini 4'}
+                              </span>
+                              {msg.role === 'model' && msg.modelUsed && (
+                                <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-300">
+                                  {msg.modelUsed}
+                                </span>
+                              )}
+                            </div>
                             <div
                               className={`p-3.5 rounded-xl text-xs leading-relaxed font-sans ${
                                 msg.role === 'user'
                                   ? 'bg-[#4f46e5] text-white shadow-[0_4px_12px_rgba(79,70,229,0.15)] rounded-tr-none'
-                                  : 'bg-slate-950/80 border border-slate-900/80 text-slate-200 rounded-tl-none'
+                                  : 'bg-slate-950/90 border border-slate-800/80 text-slate-200 rounded-tl-none'
                               }`}
                             >
-                              <div className="whitespace-pre-wrap">
-                                {msg.text.split('\n').map((line, lIdx) => {
-                                  // Simple Markdown Bold Parser
-                                  let formattedLine: React.ReactNode = line;
-                                  const boldRegex = /\*\*(.*?)\*\*/g;
-                                  if (boldRegex.test(line)) {
-                                    const parts = line.split(/\*\*(.*?)\*\*/g);
-                                    formattedLine = parts.map((part, pIdx) => 
-                                      pIdx % 2 === 1 ? <strong key={pIdx} className="text-white font-bold">{part}</strong> : part
-                                    );
-                                  }
-
-                                  if (line.startsWith('- ') || line.startsWith('* ')) {
-                                    return (
-                                      <div key={lIdx} className="flex gap-1.5 ml-2 mt-0.5">
-                                        <span className="text-indigo-400 font-mono">•</span>
-                                        <span>{formattedLine}</span>
-                                      </div>
-                                    );
-                                  }
-
-                                  return <p key={lIdx} className="mb-1 leading-relaxed">{formattedLine}</p>;
-                                })}
-                              </div>
+                              {msg.role === 'user' ? (
+                                <div className="whitespace-pre-wrap">{msg.text}</div>
+                              ) : (
+                                <div className="space-y-1">{renderCustomMarkdown(msg.text)}</div>
+                              )}
                             </div>
                           </div>
                         ))}
@@ -7223,7 +7593,7 @@ export default function App() {
                         {brainLoading && (
                           <div className="self-start flex flex-col gap-1.5 items-start max-w-[85%]">
                             <span className="text-[9px] font-mono text-indigo-400 uppercase tracking-widest px-1 animate-pulse">
-                              Synaptic firing in progress...
+                              {aiEngineStatus?.display_name || 'Gemini 4'} synthesizing live quant context...
                             </span>
                             <div className="p-4 bg-slate-950/80 border border-slate-900 rounded-xl rounded-tl-none flex items-center gap-3">
                               <div className="flex gap-1">
@@ -7231,19 +7601,19 @@ export default function App() {
                                 <span className="h-1.5 w-1.5 bg-indigo-500 rounded-full animate-bounce [animation-delay:-0.15s]"></span>
                                 <span className="h-1.5 w-1.5 bg-indigo-500 rounded-full animate-bounce"></span>
                               </div>
-                              <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Hermes thinking</span>
+                              <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Reasoning in progress</span>
                             </div>
                           </div>
                         )}
                       </div>
 
                       {/* Chat Input Bar */}
-                      <form onSubmit={sendBrainMessage} className="p-3 bg-slate-950/80 border-t border-slate-900/80 flex gap-2 shrink-0">
+                      <form onSubmit={(e) => sendBrainMessage(e)} className="p-3 bg-slate-950/80 border-t border-slate-900/80 flex gap-2 shrink-0">
                         <input
                           type="text"
                           value={brainInput}
                           onChange={(e) => setBrainInput(e.target.value)}
-                          placeholder={brainLoading ? "Syncing synaptic channels..." : "Inquire with Hermes Brain (e.g. 'Audit current strategies')..."}
+                          placeholder={brainLoading ? "Gemini 4 reasoning over live engine state..." : "Ask Gemini 4 about Solo Pine Gen, AI Analyst audits, thresholds, or Pine v5..."}
                           disabled={brainLoading}
                           className="flex-1 px-4 py-2.5 bg-slate-900/60 border border-slate-800/80 hover:border-slate-700/80 focus:border-indigo-500/80 focus:outline-none focus:ring-1 focus:ring-indigo-500/30 rounded-xl text-xs text-white font-sans transition-all disabled:opacity-50 placeholder-slate-500"
                         />
@@ -7252,13 +7622,15 @@ export default function App() {
                           disabled={brainLoading || !brainInput.trim()}
                           className="px-4 py-2 bg-[#4f46e5] hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50 flex items-center gap-1.5 active:scale-95 cursor-pointer"
                         >
-                          <span>Sync</span>
+                          <Sparkles size={12} />
+                          <span>Ask</span>
                         </button>
                       </form>
                     </div>
                   </div>
                 </motion.div>
-              )}
+                );
+              })()}
 
             </AnimatePresence>
 
