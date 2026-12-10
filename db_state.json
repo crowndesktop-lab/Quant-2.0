@@ -1,6 +1,74 @@
 {
   "signals": [
     {
+      "id": 21,
+      "timestamp": "2026-12-01T20:02:59.513Z",
+      "expires_at": "2026-12-01T20:17:59.513Z",
+      "asset": "ETH/USDT",
+      "direction": "SELL",
+      "expiry": "15 min",
+      "price": 1688.28,
+      "stop_loss": 1695.23,
+      "take_profit": 1677.85,
+      "risk_reward": 1.5,
+      "position_size": 1.2,
+      "outcome_5m": "pending",
+      "rsi_val": 44.8,
+      "atr_val": 5.8,
+      "score": 7,
+      "win_probability": 0.76,
+      "confidence": "HIGH",
+      "signal_depth": "TREND CONTINUATION",
+      "candle_clearance": "1.2x–1.8x Horizon ATR",
+      "entry_margin_pips": 10.43,
+      "deep_conviction": false,
+      "pure_accuracy_certified": true,
+      "near_miss_risk": "LOW / ZERO CONTRA",
+      "session_type": "New York Close",
+      "engine_name": "Hermes NY Closing Range Unwind Engine",
+      "session_position_scale": "0.9x Conservative",
+      "sentiment_val": 12,
+      "sentiment_classification": "Extreme Fear",
+      "sentiment_modulation": 1,
+      "macd_val": -2.7088,
+      "macd_signal": -3.3994,
+      "macd_hist": 0.6906,
+      "volume_ratio": 0.39,
+      "vwap_price": 1695.35,
+      "vwap_dist_pct": -0.417,
+      "orderbook_imbalance": -0.299,
+      "funding_rate_bps": 0.44,
+      "open_interest_usd": 4294147465,
+      "features": {
+        "hour_of_day": 20,
+        "rsi_zone": 1,
+        "bb_position": 0.42,
+        "contra_total": 0,
+        "contra_bb": 0,
+        "contra_rsi": 0,
+        "contra_candle": 0,
+        "contra_ema": 0,
+        "contra_macd": 0,
+        "macd_hist": 0.6906,
+        "volume_ratio": 0.39,
+        "vwap_dist_pct": -0.417,
+        "orderbook_imbalance": -0.299,
+        "funding_rate_bps": 0.44,
+        "key_buyers_low": 0,
+        "key_sellers_high": 0
+      },
+      "breakdown": {
+        "indicator_score": 6,
+        "sentiment_score": 1,
+        "total_score": 7,
+        "ml_score": 8
+      },
+      "outcome": "pending",
+      "actual_payout": 0,
+      "strategy_name": "Hermes-BB-Breakout-15M",
+      "is_live": true
+    },
+    {
       "id": 20,
       "timestamp": "2026-11-26T17:48:38.581Z",
       "expires_at": "2026-11-26T18:03:38.581Z",
@@ -12,7 +80,7 @@
       "take_profit": 62272.56,
       "risk_reward": 1.5,
       "position_size": 1.2,
-      "outcome_5m": "pending",
+      "outcome_5m": "win",
       "rsi_val": 40.2,
       "atr_val": 231.85,
       "score": 7,
@@ -63,10 +131,16 @@
         "total_score": 7,
         "ml_score": 8
       },
-      "outcome": "pending",
-      "actual_payout": 0,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
-      "is_live": true
+      "outcome": "win",
+      "actual_payout": 1.06,
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
+      "is_live": true,
+      "price_5m": 60543.5,
+      "mfe_pct": 0.173,
+      "mae_pct": -0.015,
+      "exit_margin_pct": 0.14,
+      "path_diagnosis": "CLEAN_FOLLOW_THROUGH",
+      "recorded_at": "2026-12-01T20:01:28.855Z"
     },
     {
       "id": 19,
@@ -133,7 +207,7 @@
       },
       "outcome": "win",
       "actual_payout": 0.88,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 1692.49,
       "mfe_pct": 0.226,
@@ -207,7 +281,7 @@
       },
       "outcome": "win",
       "actual_payout": 0.88,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 60529.5,
       "mfe_pct": 0.193,
@@ -561,7 +635,7 @@
       },
       "outcome": "win",
       "actual_payout": 1.23,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "expires_at": "2026-11-20T17:28:52.557Z",
       "price_5m": 61278.92,
@@ -675,7 +749,7 @@
       },
       "outcome": "win",
       "actual_payout": 1.23,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "expires_at": "2026-11-20T17:28:11.507Z",
       "price_5m": 1692.18,
@@ -734,7 +808,7 @@
       },
       "outcome": "win",
       "actual_payout": 0.97,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 71.26,
       "recorded_at": "2026-11-20T16:57:38.016Z"
@@ -788,7 +862,7 @@
       },
       "outcome": "win",
       "actual_payout": 0.97,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 71.14,
       "recorded_at": "2026-11-17T11:48:59.114Z"
@@ -896,7 +970,7 @@
       },
       "outcome": "win",
       "actual_payout": 1.32,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 62853.57,
       "recorded_at": "2026-11-17T11:48:59.114Z"
@@ -950,7 +1024,7 @@
       },
       "outcome": "win",
       "actual_payout": 1.94,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 70.29,
       "recorded_at": "2026-11-17T11:43:04.295Z"
@@ -1058,7 +1132,7 @@
       },
       "outcome": "win",
       "actual_payout": 1.41,
-      "strategy_name": "Hermes-RSI-BB-Squeeze-15M",
+      "strategy_name": "Hermes-RSI-BB-Squeeze-1H",
       "is_live": true,
       "price_5m": 1849.15,
       "recorded_at": "2026-11-17T11:43:04.295Z"
@@ -1229,213 +1303,525 @@
   "strategies": [
     {
       "id": 1,
-      "name": "Hermes-RSI-BB-Squeeze-15M",
+      "name": "Hermes-RSI-BB-Squeeze-1H",
       "template_id": "solo-pine-gen-1-1794911587690",
       "params": {
-        "rsi_period": 6,
-        "rsi_oversold": 18,
-        "rsi_overbought": 84,
-        "bb_period": 22,
-        "bb_std": 1.8,
-        "ema_fast": 8,
-        "ema_slow": 15
+        "rsi_period": 10,
+        "rsi_oversold": 24,
+        "rsi_overbought": 78,
+        "bb_period": 18,
+        "bb_std": 1.56,
+        "ema_fast": 4,
+        "ema_slow": 14
       },
       "weights": {
-        "rsi_weight": 0.54,
-        "bb_weight": 0.37,
-        "ema_weight": 0.09
+        "rsi_weight": 0.38,
+        "bb_weight": 0.35,
+        "ema_weight": 0.27
       },
-      "entry_logic": "[Isolated Pine Script • Solo Gen 27.0 • Omni-TF Best: 15 min] Compiled from Pine Script (Hermes-RSI-BB-Squeeze-15M): Evaluates RSI(10) extremes [30/70], Bollinger(18, 2.2) liquidity envelopes, and EMA(8/21) trend structure on 15 min crypto candles. (Self-evolved in strict isolation without pool crossover; RSI 10 [30/70], BB 18/2.2σ, EMA 8/21).",
+      "entry_logic": "[Isolated Pine Script • Solo Gen 29.0 • Omni-TF Best: 1 hour] Compiled from Pine Script (Hermes-RSI-BB-Squeeze-15M): Evaluates RSI(10) extremes [30/70], Bollinger(18, 2.2) liquidity envelopes, and EMA(8/21) trend structure on 15 min crypto candles. (Self-evolved in strict isolation without pool crossover; RSI 10 [30/70], BB 18/2.2σ, EMA 8/21).",
       "filters": [
-        "Optimal TF: 15 min (Omni Sweep)",
-        "Isolated Solo Gen 27.0 (Incumbent Defended)",
-        "RSI(6) [18/84]",
-        "BB(22, 1.8σ) • EMA(8/15)"
+        "Optimal TF: 1 hour (Omni Sweep)",
+        "Isolated Solo Gen 29.0 (Incumbent Defended)",
+        "RSI(10) [24/78]",
+        "BB(18, 1.56σ) • EMA(4/14)"
       ],
       "enabled": true,
-      "generation": 27,
-      "promoted_at": "2026-11-26T17:52:33.416Z",
+      "generation": 29,
+      "promoted_at": "2026-12-01T20:02:54.605Z",
       "market": "crypto",
-      "last_sharpe": 2.4,
+      "last_sharpe": 4,
       "last_pf": 4,
-      "last_wr": 1,
+      "last_wr": 0.92,
       "last_dd": 0.01,
-      "success_score": 96.6,
+      "success_score": 95.9,
       "best_pairs": [
-        {
-          "pair": "BTC/USDT",
-          "win_rate": 1,
-          "total_trades": 3,
-          "avg_score": 8.7,
-          "profit_factor": 4,
-          "best_timeframe": "15 min",
-          "status": "OPTIMAL"
-        },
         {
           "pair": "ETH/USDT",
           "win_rate": 1,
-          "total_trades": 3,
-          "avg_score": 9.4,
+          "total_trades": 4,
+          "avg_score": 7.9,
           "profit_factor": 4,
-          "best_timeframe": "15 min",
+          "best_timeframe": "1 hour",
           "status": "OPTIMAL"
         },
         {
           "pair": "SOL/USDT",
           "win_rate": 1,
-          "total_trades": 2,
-          "avg_score": 8.5,
-          "profit_factor": 3.52,
-          "best_timeframe": "15 min",
-          "status": "STABLE"
+          "total_trades": 3,
+          "avg_score": 7.9,
+          "profit_factor": 4,
+          "best_timeframe": "1 hour",
+          "status": "OPTIMAL"
+        },
+        {
+          "pair": "BTC/USDT",
+          "win_rate": 0.83,
+          "total_trades": 6,
+          "avg_score": 7.8,
+          "profit_factor": 4,
+          "best_timeframe": "1 hour",
+          "status": "OPTIMAL"
         }
       ],
-      "total_signals_generated": 2113,
+      "total_signals_generated": 2156,
       "category": "Isolated Pine Script Omni-TF Model",
       "backtest_history": [
         {
-          "date": "11/21/2026",
+          "date": "11/26/2026",
           "value": 1000
         },
         {
-          "date": "11/21/2026",
+          "date": "11/27/2026",
           "value": 1000
         },
         {
-          "date": "11/22/2026",
+          "date": "11/27/2026",
           "value": 1000
         },
         {
-          "date": "11/22/2026",
+          "date": "11/27/2026",
           "value": 1000
         },
         {
-          "date": "11/22/2026",
+          "date": "11/27/2026",
           "value": 1000
         },
         {
-          "date": "11/22/2026",
+          "date": "11/28/2026",
           "value": 1000
         },
         {
-          "date": "11/23/2026",
+          "date": "11/28/2026",
           "value": 1000
         },
         {
-          "date": "11/23/2026",
-          "value": 1000
-        },
-        {
-          "date": "11/23/2026",
-          "value": 1000
-        },
-        {
-          "date": "11/23/2026",
-          "value": 1000
-        },
-        {
-          "date": "11/24/2026",
-          "value": 1000
-        },
-        {
-          "date": "11/24/2026",
-          "value": 1000
-        },
-        {
-          "date": "11/24/2026",
+          "date": "11/28/2026",
           "value": 1008.8
         },
         {
-          "date": "11/24/2026",
+          "date": "11/28/2026",
           "value": 1017.6
         },
         {
-          "date": "11/25/2026",
+          "date": "11/29/2026",
           "value": 1026.4
         },
         {
-          "date": "11/25/2026",
+          "date": "11/29/2026",
           "value": 1035.2
         },
         {
-          "date": "11/25/2026",
-          "value": 1044
+          "date": "11/29/2026",
+          "value": 1025.2
         },
         {
-          "date": "11/25/2026",
-          "value": 1052.8
+          "date": "11/29/2026",
+          "value": 1034
         },
         {
-          "date": "11/26/2026",
-          "value": 1061.6
+          "date": "11/30/2026",
+          "value": 1042.8
         },
         {
-          "date": "11/26/2026",
-          "value": 1070.4
+          "date": "11/30/2026",
+          "value": 1051.6
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1060.4
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1069.2
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1078
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1086.8
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1095.6
         }
       ],
       "isolated_lineage": true,
-      "pine_source": "//@version=5\n// Solo Gen 27.0 • Isolated Omni-TF Best: 15 min (Incumbent Defended)\nstrategy(\"Hermes-RSI-BB-Squeeze\", overlay=true)\nrsi = ta.rsi(close, 6)\n[basis, upper, lower] = ta.bb(close, 22, 1.8)\nemaFast = ta.ema(close, 8)\nemaSlow = ta.ema(close, 15)\nlongCond = rsi < 18 and close < lower and emaFast > emaSlow * 0.995\nshortCond = rsi > 84 and close > upper and emaFast < emaSlow * 1.005",
-      "optimal_timeframe": "15 min",
+      "pine_source": "//@version=5\n// Solo Gen 29.0 • Isolated Omni-TF Best: 1 hour (Incumbent Defended)\nstrategy(\"Hermes-RSI-BB-Squeeze\", overlay=true)\nrsi = ta.rsi(close, 10)\n[basis, upper, lower] = ta.bb(close, 18, 1.56)\nemaFast = ta.ema(close, 4)\nemaSlow = ta.ema(close, 14)\nlongCond = rsi < 24 and close < lower and emaFast > emaSlow * 0.995\nshortCond = rsi > 78 and close > upper and emaFast < emaSlow * 1.005",
+      "optimal_timeframe": "1 hour",
       "omni_timeframe_results": [
-        {
-          "timeframe": "1 min",
-          "testedCandlesCount": 300,
-          "totalTrades": 8,
-          "wins": 7,
-          "losses": 1,
-          "winRatePct": 88,
-          "profitFactor": 4,
-          "sharpeRatio": 2.93,
-          "maxDrawdownPct": 1,
-          "netReturnPct": 5.16,
-          "successScore": 94.1,
-          "isOptimal": false
-        },
         {
           "timeframe": "15 min",
           "testedCandlesCount": 300,
-          "totalTrades": 8,
+          "totalTrades": 18,
           "wins": 8,
-          "losses": 0,
-          "winRatePct": 100,
-          "profitFactor": 4,
-          "sharpeRatio": 2.4,
-          "maxDrawdownPct": 1,
-          "netReturnPct": 7.04,
-          "successScore": 96.6,
-          "isOptimal": true
+          "losses": 10,
+          "winRatePct": 44,
+          "profitFactor": 0.7,
+          "sharpeRatio": -0.7,
+          "maxDrawdownPct": 5.2,
+          "netReturnPct": -2.96,
+          "successScore": 30.2,
+          "isOptimal": false
         },
         {
           "timeframe": "30 min",
           "testedCandlesCount": 300,
-          "totalTrades": 13,
-          "wins": 7,
-          "losses": 6,
-          "winRatePct": 54,
-          "profitFactor": 1.03,
-          "sharpeRatio": 0.05,
-          "maxDrawdownPct": 3.1,
-          "netReturnPct": 0.16,
-          "successScore": 44.8,
+          "totalTrades": 18,
+          "wins": 11,
+          "losses": 7,
+          "winRatePct": 61,
+          "profitFactor": 1.38,
+          "sharpeRatio": 0.65,
+          "maxDrawdownPct": 2.1,
+          "netReturnPct": 2.68,
+          "successScore": 56.7,
           "isOptimal": false
         },
         {
-          "timeframe": "60 min",
+          "timeframe": "1 hour",
           "testedCandlesCount": 300,
-          "totalTrades": 20,
+          "totalTrades": 13,
           "wins": 12,
+          "losses": 1,
+          "winRatePct": 92,
+          "profitFactor": 4,
+          "sharpeRatio": 4,
+          "maxDrawdownPct": 1,
+          "netReturnPct": 9.56,
+          "successScore": 95.9,
+          "isOptimal": true
+        },
+        {
+          "timeframe": "2 hour",
+          "testedCandlesCount": 300,
+          "totalTrades": 13,
+          "wins": 5,
           "losses": 8,
-          "winRatePct": 60,
-          "profitFactor": 1.32,
-          "sharpeRatio": 0.56,
-          "maxDrawdownPct": 3.1,
-          "netReturnPct": 2.56,
-          "successScore": 54.5,
+          "winRatePct": 38,
+          "profitFactor": 0.55,
+          "sharpeRatio": -1.09,
+          "maxDrawdownPct": 3.6,
+          "netReturnPct": -3.6,
+          "successScore": 23.8,
+          "isOptimal": false
+        },
+        {
+          "timeframe": "4 hour",
+          "testedCandlesCount": 300,
+          "totalTrades": 8,
+          "wins": 4,
+          "losses": 4,
+          "winRatePct": 50,
+          "profitFactor": 0.88,
+          "sharpeRatio": -0.18,
+          "maxDrawdownPct": 2.2,
+          "netReturnPct": -0.48,
+          "successScore": 40.1,
           "isOptimal": false
         }
       ],
       "peak_score": 99.5
+    },
+    {
+      "id": 14,
+      "name": "Hermes-Momentum-Gen230-1M",
+      "template_id": "intellect_evolved_gen_230",
+      "params": {
+        "rsi_period": 13,
+        "rsi_oversold": 27,
+        "rsi_overbought": 71,
+        "bb_period": 20,
+        "bb_std": 1.95,
+        "ema_fast": 11,
+        "ema_slow": 24,
+        "threshold_score": 6
+      },
+      "weights": {
+        "rsi_weight": 0.34,
+        "bb_weight": 0.23,
+        "ema_weight": 0.43
+      },
+      "entry_logic": "Intellect-evolved Gen 230 (Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M) calibrated for [New York Close] & Extreme Fear (F&G 12): RSI(13) [27/71], BB(20, 1.95σ), EMA(11/24) on 1 hour crypto feed.",
+      "filters": [
+        "1M Expiry Filter",
+        "Session: New York Close",
+        "RSI(13) [27/71]",
+        "Orthogonal Δ=0.604"
+      ],
+      "enabled": true,
+      "generation": 230,
+      "promoted_at": "2026-12-01T20:02:54.749Z",
+      "market": "crypto",
+      "last_sharpe": 0.11,
+      "last_pf": 1.06,
+      "last_wr": 0.55,
+      "last_dd": 0.022,
+      "success_score": 46.5,
+      "best_pairs": [
+        {
+          "pair": "ETH/USDT",
+          "win_rate": 0.57,
+          "total_trades": 7,
+          "avg_score": 7.3,
+          "profit_factor": 1.17,
+          "best_timeframe": "1 hour",
+          "status": "STABLE"
+        },
+        {
+          "pair": "SOL/USDT",
+          "win_rate": 0.57,
+          "total_trades": 7,
+          "avg_score": 7.4,
+          "profit_factor": 1.17,
+          "best_timeframe": "1 hour",
+          "status": "STABLE"
+        },
+        {
+          "pair": "BTC/USDT",
+          "win_rate": 0.5,
+          "total_trades": 8,
+          "avg_score": 7.4,
+          "profit_factor": 0.88,
+          "best_timeframe": "1 hour",
+          "status": "NEUTRAL"
+        }
+      ],
+      "total_signals_generated": 22,
+      "category": "Intellect-Evolved Momentum Genome",
+      "backtest_history": [
+        {
+          "date": "11/26/2026",
+          "value": 1007.6
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1016.4
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1006.4
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1015.2
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1005.2
+        },
+        {
+          "date": "11/28/2026",
+          "value": 995.2
+        },
+        {
+          "date": "11/28/2026",
+          "value": 1004
+        },
+        {
+          "date": "11/28/2026",
+          "value": 1012.8
+        },
+        {
+          "date": "11/28/2026",
+          "value": 1002.8
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1011.6
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1001.6
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1010.4
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1000.4
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1009.2
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1018
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1008
+        },
+        {
+          "date": "11/30/2026",
+          "value": 998
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1006.8
+        },
+        {
+          "date": "12/1/2026",
+          "value": 996.8
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1005.6
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Hermes-Momentum-Gen229-1M",
+      "template_id": "intellect_evolved_gen_229",
+      "params": {
+        "rsi_period": 13,
+        "rsi_oversold": 27,
+        "rsi_overbought": 71,
+        "bb_period": 20,
+        "bb_std": 1.95,
+        "ema_fast": 11,
+        "ema_slow": 24,
+        "threshold_score": 6
+      },
+      "weights": {
+        "rsi_weight": 0.34,
+        "bb_weight": 0.23,
+        "ema_weight": 0.43
+      },
+      "entry_logic": "Intellect-evolved Gen 229 (Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M) calibrated for [New York Close] & Extreme Fear (F&G 12): RSI(13) [27/71], BB(20, 1.95σ), EMA(11/24) on 1 hour crypto feed.",
+      "filters": [
+        "1M Expiry Filter",
+        "Session: New York Close",
+        "RSI(13) [27/71]",
+        "Orthogonal Δ=0.604"
+      ],
+      "enabled": false,
+      "generation": 229,
+      "promoted_at": "2026-12-01T20:02:09.707Z",
+      "market": "crypto",
+      "last_sharpe": 0.11,
+      "last_pf": 1.06,
+      "last_wr": 0.55,
+      "last_dd": 0.022,
+      "success_score": 46.5,
+      "best_pairs": [
+        {
+          "pair": "ETH/USDT",
+          "win_rate": 0.57,
+          "total_trades": 7,
+          "avg_score": 7.3,
+          "profit_factor": 1.17,
+          "best_timeframe": "1 hour",
+          "status": "STABLE"
+        },
+        {
+          "pair": "SOL/USDT",
+          "win_rate": 0.57,
+          "total_trades": 7,
+          "avg_score": 7.4,
+          "profit_factor": 1.17,
+          "best_timeframe": "1 hour",
+          "status": "STABLE"
+        },
+        {
+          "pair": "BTC/USDT",
+          "win_rate": 0.5,
+          "total_trades": 8,
+          "avg_score": 7.4,
+          "profit_factor": 0.88,
+          "best_timeframe": "1 hour",
+          "status": "NEUTRAL"
+        }
+      ],
+      "total_signals_generated": 22,
+      "category": "Intellect-Evolved Momentum Genome",
+      "backtest_history": [
+        {
+          "date": "11/26/2026",
+          "value": 1007.6
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1016.4
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1006.4
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1015.2
+        },
+        {
+          "date": "11/27/2026",
+          "value": 1005.2
+        },
+        {
+          "date": "11/28/2026",
+          "value": 995.2
+        },
+        {
+          "date": "11/28/2026",
+          "value": 1004
+        },
+        {
+          "date": "11/28/2026",
+          "value": 1012.8
+        },
+        {
+          "date": "11/28/2026",
+          "value": 1002.8
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1011.6
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1001.6
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1010.4
+        },
+        {
+          "date": "11/29/2026",
+          "value": 1000.4
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1009.2
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1018
+        },
+        {
+          "date": "11/30/2026",
+          "value": 1008
+        },
+        {
+          "date": "11/30/2026",
+          "value": 998
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1006.8
+        },
+        {
+          "date": "12/1/2026",
+          "value": 996.8
+        },
+        {
+          "date": "12/1/2026",
+          "value": 1005.6
+        }
+      ]
     },
     {
       "id": 2,
@@ -1463,7 +1849,7 @@
         "RSI(13) [27/71]",
         "Orthogonal Δ=0.604"
       ],
-      "enabled": true,
+      "enabled": false,
       "generation": 228,
       "promoted_at": "2026-11-26T17:52:33.417Z",
       "market": "crypto",
@@ -1479,7 +1865,7 @@
           "total_trades": 7,
           "avg_score": 7.3,
           "profit_factor": 1.17,
-          "best_timeframe": "60 min",
+          "best_timeframe": "1 hour",
           "status": "STABLE"
         },
         {
@@ -1488,7 +1874,7 @@
           "total_trades": 4,
           "avg_score": 7.4,
           "profit_factor": 0.88,
-          "best_timeframe": "60 min",
+          "best_timeframe": "1 hour",
           "status": "NEUTRAL"
         },
         {
@@ -1497,7 +1883,7 @@
           "total_trades": 4,
           "avg_score": 7.4,
           "profit_factor": 0.29,
-          "best_timeframe": "60 min",
+          "best_timeframe": "1 hour",
           "status": "UNDERPERFORMING"
         }
       ],
@@ -1628,7 +2014,7 @@
           "total_trades": 19,
           "avg_score": 8.1,
           "profit_factor": 1.51,
-          "best_timeframe": "60 min",
+          "best_timeframe": "1 hour",
           "status": "STABLE"
         },
         {
@@ -1637,7 +2023,7 @@
           "total_trades": 19,
           "avg_score": 8,
           "profit_factor": 0.98,
-          "best_timeframe": "60 min",
+          "best_timeframe": "1 hour",
           "status": "NEUTRAL"
         },
         {
@@ -1646,7 +2032,7 @@
           "total_trades": 19,
           "avg_score": 8,
           "profit_factor": 0.79,
-          "best_timeframe": "60 min",
+          "best_timeframe": "1 hour",
           "status": "UNDERPERFORMING"
         }
       ],
@@ -2067,7 +2453,7 @@
           "total_trades": 132,
           "avg_score": 8.8,
           "profit_factor": 1.72,
-          "best_timeframe": "1 min",
+          "best_timeframe": "15 min",
           "status": "STABLE"
         }
       ],
@@ -2480,7 +2866,7 @@
           "total_trades": 132,
           "avg_score": 8.6,
           "profit_factor": 1.44,
-          "best_timeframe": "1 min",
+          "best_timeframe": "15 min",
           "status": "NEUTRAL"
         }
       ],
@@ -2622,7 +3008,7 @@
           "total_trades": 132,
           "avg_score": 8.4,
           "profit_factor": 1.28,
-          "best_timeframe": "1 min",
+          "best_timeframe": "15 min",
           "status": "UNDERPERFORMING"
         }
       ],
@@ -2765,7 +3151,7 @@
           "total_trades": 132,
           "avg_score": 9.4,
           "profit_factor": 2.56,
-          "best_timeframe": "1 min",
+          "best_timeframe": "15 min",
           "status": "OPTIMAL"
         }
       ],
@@ -2908,7 +3294,7 @@
           "total_trades": 132,
           "avg_score": 9.4,
           "profit_factor": 2.35,
-          "best_timeframe": "1 min",
+          "best_timeframe": "15 min",
           "status": "OPTIMAL"
         }
       ],
@@ -3001,28 +3387,28 @@
   "performance": [
     {
       "id": 1,
-      "timestamp": "2026-11-26T17:55:52.615Z",
+      "timestamp": "2026-12-01T20:01:28.855Z",
       "metric": "win_rate",
       "value": 100,
       "period": "all"
     },
     {
       "id": 2,
-      "timestamp": "2026-11-26T17:55:52.615Z",
+      "timestamp": "2026-12-01T20:01:28.855Z",
       "metric": "profit_factor",
-      "value": 24.650000000000006,
+      "value": 25.71,
       "period": "all"
     },
     {
       "id": 3,
-      "timestamp": "2026-11-26T17:55:52.615Z",
+      "timestamp": "2026-12-01T20:01:28.855Z",
       "metric": "total_profit",
-      "value": 24.65,
+      "value": 25.71,
       "period": "all"
     },
     {
       "id": 4,
-      "timestamp": "2026-11-26T17:55:52.615Z",
+      "timestamp": "2026-12-01T20:01:28.855Z",
       "metric": "max_drawdown",
       "value": 0,
       "period": "all"
@@ -3106,6 +3492,33 @@
     }
   ],
   "trade_insights": [
+    {
+      "id": 20,
+      "signal_id": 20,
+      "batch_id": 11,
+      "outcome": "win",
+      "contradictions": {
+        "hour_of_day": 17,
+        "rsi_zone": 1,
+        "bb_position": 0.24,
+        "contra_total": 0,
+        "contra_bb": 0,
+        "contra_rsi": 0,
+        "contra_candle": 0,
+        "contra_ema": 0,
+        "contra_macd": 0,
+        "macd_hist": -10.2219,
+        "volume_ratio": 1.16,
+        "vwap_dist_pct": -0.254,
+        "orderbook_imbalance": 0.955,
+        "funding_rate_bps": 0.862,
+        "key_buyers_low": 0,
+        "key_sellers_high": 0
+      },
+      "insight": "✅ Clean win (+1.06%). Score: 7/10, ML 89%. [Hermes-RSI-BB-Squeeze-15M | 15 min] BUY during NY session. RSI neutral momentum (40.2). Price floating inside band mid-range. No contradictions: Indicators aligned cleanly. OB:+96%, Vol:1.16x, Fund:0.862bps. Path [CLEAN_FOLLOW_THROUGH]: MFE +0.173% / MAE -0.015%.",
+      "recommendation": "Maintain current thresholds. Monitor SOL/USDT OB imbalances; set firewall if funding crosses 2.0bps.",
+      "created_at": "2026-12-01T20:01:28.879Z"
+    },
     {
       "id": 19,
       "signal_id": 17,
@@ -3543,6 +3956,93 @@
     }
   ],
   "logs": [
+    "[8:03:34 PM] [Gemini Risk Gate] Requesting objective Approve/Reject audit for SOL/USDT SELL (15 min)...",
+    "[8:03:34 PM] [Pure Accuracy Engine] 🎯 Qualified setup: SOL/USDT (SELL - 15 min) @ spot $73.62 | Score: 8/10 | ML: 73% | OB: -3% | Vol: 0.39x | VWAP: +0.409% | Fund: +1.00bps.",
+    "[8:03:34 PM] [Contradiction Guard] Rejected BTC/USDT BUY (15 min) — detected 3 contradicting signals (RSI:0, BB:0, EMA:1, MACD:1, Candle:1).",
+    "[8:03:34 PM] [Scanner Guard] Skipping ETH/USDT — Active trade #21 (SELL 15 min) is still pending.",
+    "[8:03:34 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-Momentum-Gen120-30M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:03:24 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:03:24 PM] [Scanner Guard] Skipping ETH/USDT — Active trade #21 (SELL 15 min) is still pending.",
+    "[8:03:24 PM] [Contradiction Guard] Rejected BTC/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:03:24 PM] [Contradiction Guard] Rejected SOL/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:03:24 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 29.0 • Optimal TF: 1 hour) with genome RSI(10) [24/78], BB(18, 1.56σ), EMA(4/14)...",
+    "[8:03:14 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:03:14 PM] [ML Probability Guard] Rejected SOL/USDT SELL (15 min) — calibrated ML prob 66% below active floor (72%).",
+    "[8:03:14 PM] [Scanner Guard] Skipping ETH/USDT — Active trade #21 (SELL 15 min) is still pending.",
+    "[8:03:14 PM] [Contradiction Guard] Rejected BTC/USDT BUY (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:03:14 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-Momentum-Gen230-1M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:03:04 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:03:04 PM] [Scanner Guard] Skipping ETH/USDT — Active trade #21 (SELL 15 min) is still pending.",
+    "[8:03:04 PM] [Contradiction Guard] Rejected SOL/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:03:04 PM] [Contradiction Guard] Rejected BTC/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:03:04 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 29.0 • Optimal TF: 1 hour) with genome RSI(10) [24/78], BB(18, 1.56σ), EMA(4/14)...",
+    "[8:02:59 PM] [Hermes Engine] 🔔 CRYPTO PRO SIGNAL #21! ETH/USDT SELL (15 min) @ $1688.28 | Exp Move: ±$10.43 | Score: 7/10 | Calibrated ML: 76% | Expires: 8:17:59 PM",
+    "[8:02:59 PM] [Local Quant Gate] ✅ Deterministic risk filters passed (All remote tiers failed (gemini-4-carbon[429: {\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan an])).",
+    "[8:02:54 PM] [Auto-Evolve Intellect] 🧬 Evolved \"Hermes-Momentum-Gen230-1M\" (Gen 230) from Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M (Δ=0.604) on 300 live candles -> WR: 55%, Score: 46.5/100. Archived lower-scoring model Hermes-Momentum-Gen229-1M (Score 46.5) to maintain elite active roster.",
+    "[8:02:54 PM] [Solo Pine Auto-Evolve] 🛡️ Incumbent \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 29.0) defended against 4 isolated mutations (Base 95.9 >= Best Mutant 95.9). Live Omni-TF metrics refreshed: 1 hour (92% WR, PF 4, Score 95.9/100, Peak 99.5/100).",
+    "[8:02:54 PM] [Gemini Risk Gate] Requesting objective Approve/Reject audit for ETH/USDT SELL (15 min)...",
+    "[8:02:54 PM] [Pure Accuracy Engine] 🎯 Qualified setup: ETH/USDT (SELL - 15 min) @ spot $1688.28 | Score: 7/10 | ML: 76% | OB: -30% | Vol: 0.39x | VWAP: -0.417% | Fund: +0.44bps.",
+    "[8:02:54 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-BB-Breakout-15M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:02:54 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 29.0) across Omni-Timeframes (15m, 30m, 1h, 2h, 4h) with zero pool crossover...",
+    "[8:02:44 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:02:44 PM] [Contradiction Guard] Rejected SOL/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:44 PM] [Contradiction Guard] Rejected BTC/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:44 PM] [Contradiction Guard] Rejected ETH/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:44 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 29.0 • Optimal TF: 1 hour) with genome RSI(10) [24/78], BB(18, 1.56σ), EMA(4/14)...",
+    "[8:02:36 PM] [Gemini Risk Gate] ⛔ VETOED SOL/USDT SELL (15 min) via gemini-3.1-flash-lite: \"Despite high ML probability, the trade lacks sufficient volume surge and faces potential mean reversion due to the extremely low Fear and Greed index suggesting localized exhaustion.\"",
+    "[8:02:34 PM] [Gemini Risk Gate] Requesting objective Approve/Reject audit for SOL/USDT SELL (15 min)...",
+    "[8:02:34 PM] [Pure Accuracy Engine] 🎯 Qualified setup: SOL/USDT (SELL - 15 min) @ spot $73.61 | Score: 8/10 | ML: 82% | OB: -1% | Vol: 0.39x | VWAP: +0.409% | Fund: +1.00bps.",
+    "[8:02:34 PM] [Contradiction Guard] Rejected BTC/USDT BUY (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:34 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-BB-Breakout-30M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:02:24 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:02:24 PM] [Contradiction Guard] Rejected SOL/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:24 PM] [Contradiction Guard] Rejected BTC/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:24 PM] [Contradiction Guard] Rejected ETH/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:24 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 29.0 • Optimal TF: 1 hour) with genome RSI(10) [24/78], BB(18, 1.56σ), EMA(4/14)...",
+    "[8:02:16 PM] [Gemini Risk Gate] ⛔ VETOED SOL/USDT SELL (15 min) via gemini-3.1-flash-lite: \"The trade exhibits significant microstructure weakness as the RSI and BB position suggest upward momentum persists, rendering a sell order counter-trend against the positive MACD signal.\"",
+    "[8:02:14 PM] [Gemini Risk Gate] Requesting objective Approve/Reject audit for SOL/USDT SELL (15 min)...",
+    "[8:02:14 PM] [Pure Accuracy Engine] 🎯 Qualified setup: SOL/USDT (SELL - 15 min) @ spot $73.68 | Score: 8/10 | ML: 78% | OB: -6% | Vol: 0.39x | VWAP: +0.505% | Fund: +1.00bps.",
+    "[8:02:14 PM] [Threshold Guard] Rejected BTC/USDT BUY (15 min) — honest score 5/10 below active Min Score floor (6/10).",
+    "[8:02:14 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-XGB-Alpha-3-15M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:02:09 PM] [Auto-Evolve Intellect] 🧬 Evolved \"Hermes-Momentum-Gen229-1M\" (Gen 229) from Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M (Δ=0.604) on 300 live candles -> WR: 55%, Score: 46.5/100. Archived lower-scoring model Hermes-Momentum-Gen228-60M (Score 34.5) to maintain elite active roster.",
+    "[8:02:09 PM] [Solo Pine Auto-Evolve] ✅ Promoted \"Hermes-RSI-BB-Squeeze-1H\" to Solo Gen 29.0 via Momentum Trend-Capture (95.9 > 94.1). Best Omni-TF: 1 hour (92% WR, PF 4, Sharpe 4, Peak 99.5/100 across 1500 live candles).",
+    "[8:02:09 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 28.0) across Omni-Timeframes (15m, 30m, 1h, 2h, 4h) with zero pool crossover...",
+    "[8:02:07 PM] [Gemini Risk Gate] ⛔ VETOED SOL/USDT SELL (1 hour) via gemini-3.1-flash-lite: \"The trade exhibits insufficient momentum, as evidenced by low volume relative to the average and a lack of clear orderbook imbalance, suggesting high whipsaw risk during the New York Close.\"",
+    "[8:02:04 PM] [Gemini Risk Gate] Requesting objective Approve/Reject audit for SOL/USDT SELL (1 hour)...",
+    "[8:02:04 PM] [Pure Accuracy Engine] 🎯 Qualified setup: SOL/USDT (SELL - 1 hour) @ spot $73.69 | Score: 7/10 | ML: 78% | OB: +15% | Vol: 0.67x | VWAP: +0.931% | Fund: +1.00bps.",
+    "[8:02:04 PM] [Scanner Filter - Ranging Mood Guard] BTC/USDT (1 hour) is in flat chop (RSI: 49.1, BB Pos: 0.45). Skipping.",
+    "[8:02:04 PM] [Contradiction Guard] Rejected ETH/USDT BUY (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
+    "[8:02:04 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 28.0 • Optimal TF: 1 hour) with genome RSI(8) [21/81], BB(20, 1.68σ), EMA(6/14)...",
+    "[8:01:53 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:01:53 PM] [Threshold Guard] Rejected BTC/USDT SELL (15 min) — honest score 5/10 below active Min Score floor (6/10).",
+    "[8:01:53 PM] [Contradiction Guard] Rejected SOL/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:1, MACD:0, Candle:1).",
+    "[8:01:53 PM] [ML Probability Guard] Rejected ETH/USDT SELL (15 min) — calibrated ML prob 66% below active floor (72%).",
+    "[8:01:53 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-Momentum-Gen120-30M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:01:43 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:01:43 PM] [Threshold Guard] Rejected ETH/USDT SELL (1 hour) — honest score 3/10 below active Min Score floor (6/10).",
+    "[8:01:43 PM] [Scanner Filter - Ranging Mood Guard] BTC/USDT (1 hour) is in flat chop (RSI: 50.5, BB Pos: 0.48). Skipping.",
+    "[8:01:43 PM] [Contradiction Guard] Rejected SOL/USDT SELL (1 hour) — detected 2 contradicting signals (RSI:0, BB:0, EMA:1, MACD:0, Candle:1).",
+    "[8:01:43 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-1H\" (Solo Gen 28.0 • Optimal TF: 1 hour) with genome RSI(8) [21/81], BB(20, 1.68σ), EMA(6/14)...",
+    "[8:01:33 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:01:33 PM] [Contradiction Guard] Rejected SOL/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:1, MACD:0, Candle:1).",
+    "[8:01:33 PM] [Threshold Guard] Rejected BTC/USDT SELL (15 min) — honest score 4/10 below active Min Score floor (6/10).",
+    "[8:01:33 PM] [Threshold Guard] Rejected ETH/USDT SELL (15 min) — honest score 5/10 below active Min Score floor (6/10).",
+    "[8:01:33 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-Momentum-Gen228-60M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
+    "[8:01:32 PM] [Quant Analyst] Completed auto audit (Batch #11). Synced 1 new insight(s) & updated Gemini Brain Cognitive Core.",
+    "[8:01:32 PM] [Quant Analyst] Deep AI audit completed via gemini-3.1-flash-lite.",
+    "[8:01:31 PM] [AI Analyst Boot Sync] Detected 1 unanalyzed closed trade(s) on boot. Running autonomous audit...",
+    "[8:01:29 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
+    "[8:01:29 PM] [Scanner Filter - Ranging Mood Guard] ETH/USDT (15 min) is in flat chop (RSI: 48.2, BB Pos: 0.43). Skipping.",
+    "[8:01:29 PM] [Threshold Guard] Rejected BTC/USDT SELL (15 min) — honest score 3/10 below active Min Score floor (6/10).",
+    "[8:01:29 PM] [Contradiction Guard] Rejected SOL/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:1, MACD:0, Candle:1).",
+    "[8:01:29 PM] [Solo Pine Auto-Evolve] ✅ Promoted \"Hermes-RSI-BB-Squeeze-1H\" to Solo Gen 28.0 via Momentum Trend-Capture (94.1 > 76.7). Best Omni-TF: 1 hour (88% WR, PF 4, Sharpe 4, Peak 99.5/100 across 1500 live candles).",
+    "[8:01:29 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
+    "[8:01:28 PM] [Quant Analyst] Contacting gemini-4-carbon server-side for deep strategic audit...",
+    "[8:01:28 PM] [Quant Analyst] Initiating autonomous audit of 1 newly closed trade(s)...",
+    "[8:01:28 PM] [Engine Outcome] Trade #20 Resolved (BTC/USDT BUY 15 min): ✅ WIN (+1.06%). Settled @ real exchange price $60543.50 vs Entry $60458.80 (+0.140%) — Historical 1m Close. Forensics: MFE +0.173% / MAE -0.015% [CLEAN_FOLLOW_THROUGH].",
+    "[8:01:28 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) across Omni-Timeframes (15m, 30m, 1h, 2h, 4h) with zero pool crossover...",
+    "[8:01:28 PM] [Machine Learning] Strategy \"Hermes-RSI-BB-Squeeze-15M\" dynamically learned from signal outcome. Updated Win Rate: 100.0%, Profit Factor: 11.89, Success Score: 99.5.",
+    "[8:01:24 PM] [Engine Upgrade] Programmatically patched active strategy brain models and signal logs to support 15, 30, and 60-minute trade configurations.",
     "[5:55:59 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
     "[5:55:59 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
     "[5:55:58 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
@@ -3575,94 +4075,7 @@
     "[5:53:21 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
     "[5:53:20 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
     "[5:53:19 PM] [Sentiment Engine] Connected to global macro sentiment: F&G Index 11 (Extreme Fear)",
-    "[5:53:14 PM] [Engine Upgrade] Programmatically patched active strategy brain models and signal logs to support 15, 30, and 60-minute trade configurations.",
-    "[5:53:10 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:53:10 PM] [ML Probability Guard] Rejected ETH/USDT BUY (60 min) — calibrated ML prob 52% below active floor (72%).",
-    "[5:53:10 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:53:10 PM] [Contradiction Guard] Rejected SOL/USDT SELL (60 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:1, MACD:0, Candle:1).",
-    "[5:53:10 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [60 min] via [Hermes-Momentum-Gen228-60M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:52:55 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:52:55 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:52:55 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:52:55 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:52:55 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:52:54 PM] [Startup Maintenance] 🧹 Pruned 4 identical non-isolated pool clone(s) while preserving 100% of 1 isolated Solo Pine lineage(s).",
-    "[5:52:53 PM] [Sentiment Engine] Connected to global macro sentiment: F&G Index 11 (Extreme Fear)",
-    "[5:52:48 PM] [Engine Upgrade] Programmatically patched active strategy brain models and signal logs to support 15, 30, and 60-minute trade configurations.",
-    "[5:52:38 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:52:38 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:52:38 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:52:38 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:52:38 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:52:33 PM] [Auto-Evolve Intellect] 🧬 Evolved \"Hermes-Momentum-Gen228-60M\" (Gen 228) from Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M (Δ=0.604) on 300 live candles -> WR: 47%, Score: 34.5/100. Archived lower-scoring model Hermes-Momentum-Gen227-60M (Score 34.5) to maintain elite active roster.",
-    "[5:52:33 PM] [Solo Pine Auto-Evolve] 🛡️ Incumbent \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) defended against 4 isolated mutations (Base 96.6 >= Best Mutant 96.6). Live Omni-TF metrics refreshed: 15 min (100% WR, PF 4, Score 96.6/100, Peak 99.5/100).",
-    "[5:52:33 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) across Omni-Timeframes (1m, 15m, 30m, 60m) with zero pool crossover...",
-    "[5:52:23 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:52:23 PM] [Threshold Guard] Rejected SOL/USDT BUY (60 min) — honest score 4/10 below active Min Score floor (6/10).",
-    "[5:52:23 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:52:23 PM] [ML Probability Guard] Rejected ETH/USDT BUY (60 min) — calibrated ML prob 52% below active floor (72%).",
-    "[5:52:23 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [60 min] via [Hermes-Momentum-Gen227-60M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:52:08 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:52:08 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:52:08 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:52:08 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:52:08 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:51:53 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:51:53 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 4/10 below active Min Score floor (6/10).",
-    "[5:51:53 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:51:53 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:51:53 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-BB-Breakout-15M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:51:48 PM] [Auto-Evolve Intellect] 🧬 Evolved \"Hermes-Momentum-Gen227-60M\" (Gen 227) from Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M (Δ=0.604) on 300 live candles -> WR: 47%, Score: 34.5/100. Archived lower-scoring model Hermes-Momentum-Gen226-60M (Score 34.5) to maintain elite active roster.",
-    "[5:51:48 PM] [Solo Pine Auto-Evolve] 🛡️ Incumbent \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) defended against 4 isolated mutations (Base 96.6 >= Best Mutant 96.6). Live Omni-TF metrics refreshed: 15 min (100% WR, PF 4, Score 96.6/100, Peak 99.5/100).",
-    "[5:51:48 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) across Omni-Timeframes (1m, 15m, 30m, 60m) with zero pool crossover...",
-    "[5:51:38 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:51:38 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:51:38 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:51:38 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:51:38 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:51:23 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:51:23 PM] [Threshold Guard] Rejected SOL/USDT BUY (30 min) — honest score 4/10 below active Min Score floor (6/10).",
-    "[5:51:23 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:51:23 PM] [Threshold Guard] Rejected ETH/USDT SELL (30 min) — honest score 4/10 below active Min Score floor (6/10).",
-    "[5:51:23 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [30 min] via [Hermes-BB-Breakout-30M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:51:08 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:51:08 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:51:08 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:51:08 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:51:08 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:51:03 PM] [Auto-Evolve Intellect] 🧬 Evolved \"Hermes-Momentum-Gen226-60M\" (Gen 226) from Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M (Δ=0.604) on 300 live candles -> WR: 47%, Score: 34.5/100. Archived lower-scoring model Hermes-Momentum-Gen225-60M (Score 34.5) to maintain elite active roster.",
-    "[5:51:03 PM] [Solo Pine Auto-Evolve] 🛡️ Incumbent \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) defended against 4 isolated mutations (Base 96.6 >= Best Mutant 96.6). Live Omni-TF metrics refreshed: 15 min (100% WR, PF 4, Score 96.6/100, Peak 99.5/100).",
-    "[5:51:03 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) across Omni-Timeframes (1m, 15m, 30m, 60m) with zero pool crossover...",
-    "[5:50:53 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:50:53 PM] [Scanner Filter - Ranging Mood Guard] SOL/USDT (15 min) is in flat chop (RSI: 51.8, BB Pos: 0.54). Skipping.",
-    "[5:50:53 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:50:53 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:50:53 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [15 min] via [Hermes-XGB-Alpha-3-15M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:50:38 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:50:38 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:50:38 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:50:38 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:50:38 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:50:23 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:50:23 PM] [Threshold Guard] Rejected ETH/USDT BUY (30 min) — honest score 4/10 below active Min Score floor (6/10).",
-    "[5:50:23 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:50:23 PM] [Threshold Guard] Rejected SOL/USDT BUY (30 min) — honest score 5/10 below active Min Score floor (6/10).",
-    "[5:50:23 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [30 min] via [Hermes-Momentum-Gen120-30M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:50:18 PM] [Auto-Evolve Intellect] 🧬 Evolved \"Hermes-Momentum-Gen225-60M\" (Gen 225) from Hermes-RSI-Reversion-30M × Hermes-XGB-Alpha-3-30M (Δ=0.604) on 300 live candles -> WR: 47%, Score: 34.5/100. Archived lower-scoring model Hermes-Momentum-Gen224-60M (Score 34.5) to maintain elite active roster.",
-    "[5:50:18 PM] [Solo Pine Auto-Evolve] 🛡️ Incumbent \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) defended against 4 isolated mutations (Base 96.6 >= Best Mutant 96.6). Live Omni-TF metrics refreshed: 15 min (100% WR, PF 4, Score 96.6/100, Peak 99.5/100).",
-    "[5:50:18 PM] [Solo Pine Auto-Evolve] 🧬 Running 4-candidate isolated tournament for \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0) across Omni-Timeframes (1m, 15m, 30m, 60m) with zero pool crossover...",
-    "[5:50:08 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:50:08 PM] [Contradiction Guard] Rejected ETH/USDT SELL (15 min) — detected 2 contradicting signals (RSI:0, BB:0, EMA:0, MACD:1, Candle:1).",
-    "[5:50:08 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:50:08 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10).",
-    "[5:50:08 PM] [PineScript Engine] 🌲 Executing Isolated Pine Strategy \"Hermes-RSI-BB-Squeeze-15M\" (Solo Gen 27.0 • Optimal TF: 15 min) with genome RSI(6) [18/82], BB(22, 1.8σ), EMA(8/15)...",
-    "[5:49:53 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:49:53 PM] [Threshold Guard] Rejected SOL/USDT BUY (60 min) — honest score 4/10 below active Min Score floor (6/10).",
-    "[5:49:53 PM] [Scanner Guard] Skipping BTC/USDT — Active trade #20 (BUY 15 min) is still pending.",
-    "[5:49:53 PM] [Threshold Guard] Rejected ETH/USDT BUY (60 min) — honest score 5/10 below active Min Score floor (6/10).",
-    "[5:49:53 PM] [Scanner Engine] Initiating LIVE multi-indicator scan for [60 min] via [Hermes-Momentum-Gen224-60M] under [New York Close] -> Engine: [Hermes NY Closing Range Unwind Engine]",
-    "[5:49:38 PM] [Scanner Filter] Scan completed across 3 asset(s). Zero setups passed active Score (≥6/10), ML (≥72%) & Contradiction guards.",
-    "[5:49:38 PM] [Threshold Guard] Rejected SOL/USDT BUY (15 min) — honest score 3/10 below active Min Score floor (6/10)."
+    "[5:53:14 PM] [Engine Upgrade] Programmatically patched active strategy brain models and signal logs to support 15, 30, and 60-minute trade configurations."
   ],
   "current_thresholds": {
     "min_score": 6,
@@ -3673,14 +4086,14 @@
     "broker_slippage_pips": 0.4
   },
   "engine_state": {
-    "scanning": false,
+    "scanning": true,
     "activePairsCount": 5,
-    "lastScanTime": "5:55:59 PM",
+    "lastScanTime": "8:03:24 PM",
     "session_info": {
       "session_type": "New York Close",
       "engine_name": "Hermes NY Closing Range Unwind Engine",
       "status": "ACTIVE",
-      "utc_hour": 17,
+      "utc_hour": 20,
       "volatility_mode": "Moderate Tapering Volatility",
       "focus": "End-of-Day Position Unwinding, Mean Reversal Scalps & Volume Exhaustion Fades",
       "target_assets": [
@@ -3688,18 +4101,18 @@
         "BTC/USDT",
         "ETH/USDT"
       ],
-      "recommended_timeframe": "60 min",
+      "recommended_timeframe": "1 hour",
       "min_win_probability": 0.86,
       "position_scale": "0.9x Conservative",
-      "last_updated": "5:55:57 PM"
+      "last_updated": "8:03:34 PM"
     }
   },
   "market_sentiment": {
-    "value": 11,
+    "value": 12,
     "classification": "Extreme Fear",
-    "timestamp": "2026-11-26T17:55:58.919Z",
+    "timestamp": "2026-12-01T20:01:28.946Z",
     "source": "Alternative.me F&G API",
-    "last_updated": "5:55:58 PM"
+    "last_updated": "8:01:28 PM"
   },
   "ai_sentiment_briefing": {
     "commentary": "The market is currently trading in a Balanced Regime. Bollinger bands suggest ranging volatility, and RSI reversals are expected to hold higher reliability. Consider standard position sizing of 1.5% with standard 1.5 risk-to-reward targets. No severe risk constraints are active.",
@@ -3708,13 +4121,13 @@
     "last_updated": "12:13:44 PM"
   },
   "auto_evolve_active": true,
-  "machine_brain_intel": "🧬 **[Auto-Evolve Multi-Intellect Synthesis — Gen 228]**\n\n- **Promoted Genome**: **Hermes-Momentum-Gen228-60M** (Success Score: **34.5/100**, Empirical WR: **47%**, PF: **0.77**, Sharpe: **-0.51**)\n- **Orthogonal Parents**: **Hermes-RSI-Reversion-30M** (G1) × **Hermes-XGB-Alpha-3-30M** (G3) [Genetic Distance Δ = 0.604]\n- **Session & Sentiment Intellects**: Calibrated for **New York Close** (60 min) under **Extreme Fear (F&G 11)** → Gene Weights RSI 34% / BB 23% / EMA 43%\n- **Threshold Co-Optimization**: Thresholds locked at Score >= 6/10, ML Floor >= 65%, BB Buffer 0.2σ",
+  "machine_brain_intel": "🧬 **[Auto-Evolve Multi-Intellect Synthesis — Gen 230]**\n\n- **Promoted Genome**: **Hermes-Momentum-Gen230-1M** (Success Score: **46.5/100**, Empirical WR: **55%**, PF: **1.06**, Sharpe: **0.11**)\n- **Orthogonal Parents**: **Hermes-RSI-Reversion-30M** (G1) × **Hermes-XGB-Alpha-3-30M** (G3) [Genetic Distance Δ = 0.604]\n- **Session & Sentiment Intellects**: Calibrated for **New York Close** (1 hour) under **Extreme Fear (F&G 12)** → Gene Weights RSI 34% / BB 23% / EMA 43%\n- **Threshold Co-Optimization**: Thresholds locked at Score >= 6/10, ML Floor >= 65%, BB Buffer 0.2σ",
   "ai_provider": "gemini",
   "session_info": {
     "session_type": "New York Close",
     "engine_name": "Hermes NY Closing Range Unwind Engine",
     "status": "ACTIVE",
-    "utc_hour": 17,
+    "utc_hour": 20,
     "volatility_mode": "Moderate Tapering Volatility",
     "focus": "End-of-Day Position Unwinding, Mean Reversal Scalps & Volume Exhaustion Fades",
     "target_assets": [
@@ -3722,10 +4135,10 @@
       "BTC/USDT",
       "ETH/USDT"
     ],
-    "recommended_timeframe": "60 min",
+    "recommended_timeframe": "1 hour",
     "min_win_probability": 0.86,
     "position_scale": "0.9x Conservative",
-    "last_updated": "5:55:57 PM"
+    "last_updated": "8:03:34 PM"
   },
   "session_override": null,
   "killed_session_assets": {
@@ -3745,10 +4158,10 @@
     "socks5_host": "127.0.0.1",
     "socks5_port": 1080
   },
-  "active_ai_model": "gemini-3.1-flash-lite",
-  "last_ai_sync_at": "2026-11-26T17:49:24.483Z",
-  "latest_analyst_report": "### Hermes Quant Post-Mortem: Audit Batch 18\n\n#### 1. Trade & Signal Post-Mortem\n- **Signal #18 (BTC/USDT):** Execution via `Hermes-RSI-BB-Squeeze-15M` (Solo Gen 27.0). Clean signal execution during neutral RSI (48). Absence of contradictions and low MAE (-0.106%) confirms efficiency in choppy regimes.\n- **Signal #17 (SOL/USDT):** Execution via `Hermes-RSI-Reversion-30M` (Genetic). Despite 1 contradiction (likely RSI divergence vs. Order Book imbalance), the trade achieved +0.88%. The 30m TF provided superior buffer against micro-volatility compared to the 15m pool.\n\n#### 2. Solo Pine Script Evolution Review\n- `Hermes-RSI-BB-Squeeze-15M` (Gen 27.0) remains the portfolio anchor (Score 96.6/100). The current parameter set (RSI period 6, BB 22/1.8) is successfully capturing mean reversion within the NY session taper. Isolation integrity remains intact.\n\n#### 3. Cross-Trade & Session Pattern Detection\n- Current regime (NY Close) favors mid-cap reversion. The 82ms feed latency is well within the 1.5s tolerance. No pairs currently trigger the firewall, though BTC microstructure (OB +97%) suggests a potential breakout risk; limit scaling if OI continues to expand.\n\n#### 4. Actionable Calibration Directives\n- **Min Score Threshold:** Maintain at 6/10.\n- **ML Probability Floor:** Increase from 65% to 70% to filter noise during post-NY taper.\n- **BB Entry Buffer:** Tighten from 0.2σ to 0.15σ to capitalize on compressed volatility windows.",
-  "latest_batch_id": 10,
+  "active_ai_model": "hermes-local-quant",
+  "last_ai_sync_at": "2026-12-01T20:02:59.512Z",
+  "latest_analyst_report": "### Hermes Quant Post-Mortem: Trade #20\n\n**1. Trade & Signal Analysis:** Signal #20 [Hermes-RSI-BB-Squeeze-15M] executed a perfect BUY on BTC/USDT. With an RSI of 40.2 and 89% ML probability, the trade bypassed the 'Extreme Fear' sentiment to capitalize on a local momentum bounce. Zero contradictions were detected. MFE/MAE ratio confirms high-conviction entry with minimal slippage despite 753ms latency.\n\n**2. Solo Pine Evolution:** Hermes-RSI-BB-Squeeze-15M remains the engine's apex performer (99.5/100). Its isolated lineage (Gen 27.0) demonstrates superior stability. Parameters (RSI 6/18/84, BB 22/1.8) are optimized for 15M volatility, showing zero drift or crossover corruption.\n\n**3. Session & Pattern Detection:** The NY Close session provides a stable, low-noise environment despite extreme macro fear. Current latency (753ms) is within safe operational bounds. SOL/USDT displays high OB/Funding premium, warranting watch for potential outlier volatility.\n\n**4. Calibration Directives:** Performance sustains current thresholds. No immediate tightening required given 100% win rate.",
+  "latest_batch_id": 11,
   "latest_audit": {
     "report": "## 1. System & Threshold Calibration Audit\n\n- **Session & Volatility Alignment (Asian / Tokyo • Low-Medium Range-Bound):** The active **Hermes Tokyo Range Reversion & Mean Reversion Engine** aligns well with the current low-to-medium range-bound volatility profile, evidenced by the **95% (19/20)** recent realized win rate. However, **Market Sentiment at 20/100 (Extreme Fear)** introduces asymmetric downside tail-risk (abrupt liquidation wicks and sudden range breakdowns) that passive mean-reversion thresholds must guard against.\n- **`min_score` (6/10) & `min_win_probability` (65%):** Both floors are calibrated too loosely for the current roster. Top-performing Neural, XGB, and RSI strategies average signal scores of **8.6–9.6**, while recent executed signals ranged from **73% to 99% ML probability**. Keeping `min_score` at `6` and `min_win_probability` at `65%` allows marginal **Momentum-Gen76/Gen95** setups (avg score `7.9`) and noisy 1-minute signals (`73%–75%` ML) to pass execution filters. **Directive:** Raise `min_score` to `8.0/10` and `min_win_probability` to `78%`.\n- **`bb_buffer` (0.2σ):** Under Extreme Fear (`20/100`), wicks frequently pierce Bollinger Bands before snapping back or accelerating into stop cascades. A `0.2σ` buffer is adequate for high-liquidity 15m/30m BTC/ETH reversion, but remains vulnerable on volatile SOL/USDT entries. Tightening entry selectivity or requiring confirmation beyond `0.25σ` on SOL reduces premature knife-catching.\n- **`latency` (350ms) & `slippage` (0.4 pts):** Acceptable for 15m/30m/60m execution on BTC/USDT (`$65k–$78k`) and ETH/USDT (`$2k–$3.4k`), where `0.4 pts` is negligible (`<0.02%`). However, on **SOL/USDT (`~$142–$152`)**, `0.4 pts` equals **~0.26%–0.28% slippage per side**, which severely degrades expectancy on `1 min` scalps—especially under `350ms` execution latency.\n\n---\n\n## 2. Strategy Roster & Solo Pine Omni-TF Check\n\n### Top-Performing Strategies\n- **Hermes-Neural-Gen71-AccuracyOpt [Gen 71]:** Roster leader with **92.6 Success Score**, **88.0% Win Rate**, **6.45 Profit Factor**, **9.25 Sharpe**, and **4.0% Max DD** (`BTC PF 6.45`, `ETH PF 6.52`, `SOL PF 6.35`).\n- **Hermes-Neural-Gen73 / Gen69 / Gen72 / Gen68 / Gen70:** All maintain **92.6 Score**, **88.0% WR**, **5.40–6.06 PF**, **8.0–8.83 Sharpe**, and **4.0% Max DD**.\n- **Hermes-XGB-Alpha-3-30M [Gen 3] & 15M:** Strong secondary ML tier (**82.8 / 77.8 Score**, **75% / 71% WR**, **1.95 / 1.82 PF**, **4% / 5% Max DD**).\n- **Hermes-RSI-Reversion-30M & 15M [Gen 1]:** Solid regime-aligned reversion baseline (**71.9 / 67.7 Score**, **68% / 64% WR**, **1.62 / 1.54 PF**).\n\n### Lagging & Regime-Mismatched Strategies\n- **Hermes-Momentum-Gen95-15M & Hermes-Momentum-Gen76-15M:** Both severely lag the roster (**61.6 / 63.4 Score**, **57% / 58% WR**, **1.15 / 1.23 PF**, **11.0% Max DD**). Critically, both produce **negative expectancy (PF 0.88, 50% WR)** on **ETH/USDT** and **SOL/USDT**, and are regime-mismatched for Tokyo range-bound conditions.\n\n### Genetic Diversity & Roster Redundancy Audit\n- **Critical Clones Detected:** `Hermes-Momentum-Gen95-15M` and `Gen76-15M` have **100% identical parameters** (`rsi_period:12, rsi_oversold:28, rsi_overbought:70, bb_period:20, bb_std:1.95, ema_fast:9, ema_slow:24`) and weights (`0.21 / 0.23 / 0.56`). Similarly, `XGB-Alpha-3-15M` and `30M` share identical parameters and weights (`0.10 / 0.20 / 0.70`).\n- **EMA Monoculture Risk:** Across the 6 Neural AccuracyOpt models (`Gen68–Gen73`) and 2 XGB models, **`ema_weight` dominates at 0.51–0.73**, while `rsi_weight` is suppressed (`0.10–0.21`) and `bb_weight` sits at `0.17–0.28`. All 6 Neural models show identical trade counts (`217 BTC, 189 ETH, 132 SOL`) and identical win rates (`88% BTC/ETH, 80% SOL`), indicating **severe genetic convergence** rather than independent alpha streams. Only the two `RSI-Reversion` models provide genuine RSI-dominant diversification (`0.40–0.50`).\n\n### Isolated Solo Pine Omni-TF Verification\n- **Current Count: 0 Isolated Solo Pine Strategies.** No standalone TradingView Pine scripts are currently active, so there is no immediate unblended Pine interference. However, **executed signals show cross-timeframe drift and legacy artifacts**: Signals `#1, #4, #7` (`Hermes-BB-Breakout-*`) and `#41–#44` (`Neural-Gen4/Gen8/Gen29`) are not in the current 12-strategy roster, and signals like `Hermes-RSI-Reversion-30M-60M` and `Hermes-XGB-Alpha-3-15M-30M` executed off their native timeframe labels. When Solo Pine strategies are onboarded, enforce strict **Omni-TF Isolation** so they bypass Auto-Evolve genetic blending and remain hard-locked to their validated single optimal timeframe.\n\n---\n\n## 3. Execution & Risk Vulnerability Scan\n\n- **Correlated Exposure & Overfitting Risk:** With 6 nearly identical Neural-Gen models (`Gen68–73`) plus 2 EMA-heavy XGB models active simultaneously, a sharp range breakout driven by **Extreme Fear (`20/100`)** could trigger **8 simultaneous correlated entries** in the same direction. Furthermore, Sharpe ratios of `8.0–9.25` and a `95%` live 20-trade win rate warrant caution against overfit parameter clustering around `threshold_score: 6`.\n- **Asset Concentration & Pair Expectancy:**\n  - **BTC/USDT:** Strongest risk-adjusted anchor across all 12 models (including `PF 2.05–2.64` even on Momentum).\n  - **ETH/USDT:** Optimal across Neural/XGB/RSI (`PF 1.61–6.52`), but **unprofitable (`PF 0.88`)** on Momentum Gen76/95.\n  - **SOL/USDT:** Highest structural vulnerability. Every non-Momentum strategy lists SOL's `best_timeframe` as **`1 min`** with lower sample size (`132` trades vs `217` BTC / `189` ETH) and degraded win rates (`56%–80%`). Momentum Gen76/95 lose money on SOL (`PF 0.88`).\n- **1-Minute Timeframe Noise Risk:** Recent signals confirm that `1 min` executions (`Signal #1` ETH at `75% ML`, `Signal #5` SOL at `73% ML`) carry **14–26 percentage points lower ML confidence** than `15m/30m/60m` signals (`88%–99% ML`). Combining `1 min` microstructure noise with `350ms` latency, `0.4 pts` slippage, and Extreme Fear volatility creates the engine's primary drawdown vector (`11.0% Max DD` on Momentum vs `4.0%` on Neural/XGB-30M).\n\n---\n\n## 4. Actionable Optimization Directives\n\n1. **Prune & Restrict Momentum Clones Immediately:** Disable `Hermes-Momentum-Gen95-15M` (redundant clone of Gen76 with inferior PF `1.15` vs `1.23`), and either disable `Gen76-15M` during the Tokyo Range-Reversion session or firewall-exclude **ETH/USDT and SOL/USDT** on it (locking it strictly to `BTC/USDT` where `PF = 2.64`).\n2. **Consolidate Neural-Gen Monoculture:** Prune lower-PF duplicates (`Gen68, Gen69, Gen70, Gen72`) or cap concurrent capital allocation across the `Gen68–73` cluster, retaining **`Gen71` (PF 6.45, Sharpe 9.25)** and **`Gen73` (PF 6.06)** as primary Neural slots. Re-seed Auto-Evolve mutations to enforce `bb_weight >= 0.30` and `rsi_weight >= 0.25` for true range-reversion diversity.\n3. **Upgrade Global Execution Thresholds:**\n   - Raise `min_score` from **`6/10` to `8.0/10`**.\n   - Raise `min_win_probability` from **`65%` to `78%`** (eliminating low-conviction `73%–75%` 1m scalps).\n   - Tighten `slippage` tolerance for SOL/USDT (`<= 0.15 pts` or ~0.10%) and apply a **1m Timeframe Block** during `Extreme Fear (<25)` unless ML probability exceeds **`85%`**.\n4. **Enforce Timeframe & Solo Pine Governance:** Lock all active strategies to their validated optimal timeframes (`15 min` / `30 min` for BTC & ETH; suspend `1 min` SOL auto-execution under Extreme Fear) and ensure any future **Solo Pine** deployments are tagged `ISOLATED_OMNI_TF_LOCK` prior to activation.",
     "recommendation": "Disable Momentum-Gen95/Gen76 on ETH/SOL, consolidate the redundant Neural-Gen68-73 cluster around top-performing Gen71 (PF 6.45) and Gen73 (PF 6.06), and raise global thresholds to Min Score 8.0/10 and Min ML Prob 78% to filter out 1-minute Extreme Fear noise.",
@@ -3756,5 +4169,5 @@
     "auditedAt": "2026-11-13T06:23:47.607Z"
   },
   "preferred_gemini_model": "gemini-4-carbon",
-  "last_analyst_run_at": "2026-11-26T17:49:24.483Z"
+  "last_analyst_run_at": "2026-12-01T20:01:32.779Z"
 }
