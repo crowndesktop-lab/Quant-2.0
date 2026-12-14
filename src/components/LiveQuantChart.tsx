@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { RefreshCw, Activity, Layers, ShieldCheck, Zap, BarChart2 } from 'lucide-react';
 import { safeFetchJson } from '../utils/api';
+import { computeCausalVolatilitySeries, inferBarsPerDayFromTimeframe } from '../../server/quant/volatility';
 
 interface SignalReference {
   price?: number;
@@ -142,6 +143,31 @@ export const LiveQuantChart: React.FC<LiveQuantChartProps> = ({
   const currentClose = chartData.length > 0 ? chartData[chartData.length - 1].close : 0;
   const isUp = chartData.length >= 2 ? chartData[chartData.length - 1].close >= chartData[chartData.length - 2].close : true;
   const ageSeconds = lastExchangeMs > 0 ? Math.max(0, (nowMs - lastExchangeMs) / 1000) : null;
+
+  const causalVolSummary = useMemo(() => {
+    if (chartData.length < 12) return null;
+    const barsPerDay = inferBarsPerDayFromTimeframe(timeframe, 'CRYPTO');
+    const res = computeCausalVolatilitySeries({
+      bars: chartData.map((c) => ({
+        ts_utc: c.timestamp || Date.now(),
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      })),
+      assetClass: 'CRYPTO',
+      barsPerDay,
+      window: Math.min(21, Math.max(5, chartData.length - 1)),
+      estimator: 'AUTO',
+    });
+    const lastIdx = res.annualizedVol.length - 1;
+    if (lastIdx < 0) return null;
+    return {
+      annVolPct: (res.annualizedVol[lastIdx] ?? 0) * 100,
+      estimator: res.estimatorUsedByBar[lastIdx] ?? 'GARMAN_KLASS',
+    };
+  }, [chartData, timeframe]);
 
   const formatPrice = (val: number) => {
     if (symbol.includes("BTC")) return `$${val.toFixed(1)}`;
@@ -621,8 +647,13 @@ export const LiveQuantChart: React.FC<LiveQuantChartProps> = ({
             <span className="inline-block w-2 h-2 rounded-xs bg-rose-500 ml-1" /> Sell Vol
           </span>
         </div>
-        <div className="text-slate-500">
-          VPVR (16-Node Liquidity) • Bollinger Bands (20,2) • RSI (14)
+        <div className="text-slate-500 tabular-nums">
+          {causalVolSummary && (
+            <span className="text-cyan-300 mr-2">
+              Causal {causalVolSummary.estimator === 'ROGERS_SATCHELL' ? 'RS' : 'GK'} Ann Vol: {causalVolSummary.annVolPct.toFixed(1)}% ·
+            </span>
+          )}
+          VPVR (16-Node Liquidity) · Bollinger Bands (20,2) · RSI (14)
         </div>
       </div>
     </div>

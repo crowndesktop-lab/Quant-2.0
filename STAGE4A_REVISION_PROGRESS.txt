@@ -1,0 +1,333 @@
+================================================================================
+HERMES QUANT SUITE — STAGE 4A REVISION PROGRESS & HANDOFF SUMMARY
+Generated: 2026-12-10T01:42:27-08:00 (Updated from 2026-12-10T01:05:18-08:00)
+Status: PLANNING & AUDIT ONLY — NO STAGE 4A IMPLEMENTATION AUTHORIZED
+================================================================================
+
+1. CURRENT PROJECT STATE (VERIFIED FACTS)
+-----------------------------------------
+- Codebase: React + Vite + TypeScript frontend (/src/App.tsx 7,670 lines,
+  /src/components/*), monolithic Express backend (/server.ts, 6,721 lines),
+  JSON state (/db_state.json, 4,219 lines).
+- Completed & Verified Prior Work:
+  1) Stage 3 undo completed & verified (pre-Stage-3 open routes restored; backup
+     preserved at /db_state.manual-pre-stage3.2026-11-25T19-27-15-889Z.backup.json).
+  2) Canonical timeframes standardized in scanner/charts/backend to:
+     15m, 30m, 1h, 2h, 4h (note: disabled strategy id: 2 Gen230-1M and
+     machine_brain_intel text still retain legacy 1m references in /db_state.json).
+- Live Production Inventory in /db_state.json (STRICTLY UNTOUCHED BY SPEC CHAT;
+  mutated by live running server.ts at 2026-12-10T09:33:52Z):
+  * 14 strategies (id: 1, 2, 4..15), including Solo Pine Champion id: 1
+    (Hermes-RSI-BB-Squeeze-1H, Gen 29, optimal_timeframe: "1 hour",
+    isolated_lineage: true, pine_source intact) and id: 15
+    (Hermes-Momentum-Gen231-30M, Gen 231, evolved 2026-12-10T09:33:48Z)
+  * 21 closed signals (id: 21..1, 0 pending; Signal #21 settled 09:33:48Z;
+    note #11 & #13 remain marked "win" despite "loss" in trade_insights #12/#13)
+  * 21 trade_insights (id: 21..1, through Batch #12)
+  * 3 model_versions (id: 3, 1, 2)
+  * auto_evolve_active: true; active_ai_model: "hermes-local-quant"
+  * current_thresholds: { min_score: 6, min_win_probability: 0.65, bb_buffer: 0.2,
+    rsi_zone: 1, execution_latency: 350, broker_slippage_pips: 0.4 }
+- Stage 4A Implementation Status:
+  * ZERO Stage 4A source files or tests created, modified, or deleted (/src/engine
+    and /tests do NOT exist; only this handoff text file updated on explicit
+    user request).
+  * ZERO Stage 4A tests executed; ZERO builds/commands executed.
+  * ZERO edits to /db_state.json, /server.ts, /src/*, or /package.json.
+  * ZERO HTTP listener / hosted Cloud Run changes.
+  * Security controls (auth, secret redaction, SSRF/SocksProxy removal, Zod body
+    validation, express-rate-limit, CORS allowlist) are ALL ABSENT (plaintext
+    bigpickle_config.api_key remains in /db_state.json:4201; Stage 2/3 docs
+    preserved at /public/assets/aistudio/Paste_November_22__2026_-_10_43PM_6968962c);
+    full Stage 3 security restoration remains its own dedicated final stage
+    mandatory before any hosted preview or externally accessible server startup.
+
+2. IMMUTABLE STAGE ROADMAP & BOUNDARIES
+---------------------------------------
+- Stage 4A: Offline Integrity Validation & Protection ONLY (library + offline
+  npx tsx --test execution; ZERO HTTP listener; ZERO genome mutation).
+- Stage 4B: Isolated Evolution Lab (/lab_state.json, candidate generation — DEFERRED).
+- Stage 4C: Champion/Challenger Shadow Mode, Paper/Testnet Telemetry & Auto-Rollback (DEFERRED).
+- Stage 4D: Adaptive Intelligence (MFE/MAE bias, Sharpe, model calibration — DEFERRED).
+- Final Dedicated Stage: Full Security Restoration (mandatory BEFORE hosted preview).
+- Prohibited Throughout Stage 4A:
+  * Modifying, adding fields to, or rewriting /db_state.json
+  * Starting an unauthenticated HTTP server or exposing hosted Cloud Run preview
+  * Implementing Stage 3 security middleware inside Stage 4A
+  * Creating Stage 4B Evolution Lab files (/lab_state.json, evolutionLab.ts, /api/lab/*)
+  * Mutating/promoting genomes or Champion id: 1 (Gen 28)
+  * Executing live exchange orders or modifying frontend (/src/App.tsx, components)
+
+3. REVISION HISTORY SUMMARY (REV 1 -> REV 13 + FINAL READ-ONLY AUDIT)
+---------------------------------------------------------------------
+- Rev 1–2: Audited /server.ts (found 10 mutation paths, 3h/3-bar backtest mismatch,
+  synthetic sine-wave candles, coin-flip resolveSignal, pine_source overwrite,
+  loss->win restart mutation, 1H/2H/4H regex bugs). Defined runtime suspension of
+  autonomous evolution and 8 OHLCV-only feature parity.
+- Rev 3: Separated Stage 4A strictly from Stage 4B; separated 3 parity types
+  (Signal, Timeline, Execution-Model); fixed latency volatility scaling formula;
+  replaced hardcoded 10 bps / pip=bps with explicit ExchangeCostConfig; blocked
+  unauthenticated external preview assumption.
+- Rev 4: Disambiguated historicalReferenceExitTs vs modeledExecutionExitTs vs
+  liveSettlementTs; locked offline-only validation mode (zero HTTP listener);
+  locked default execution costs to configSource: 'UNCONFIGURED_BLOCKED'.
+- Rev 5: Replaced dual-file db_state.json + .sha256 with versioned immutable
+  snapshots + per-generation hash-chained journal + single atomic CURRENT.commit.json;
+  required monotonic generation/sequence chronology or RECOVERY_CONFLICT_HALT;
+  enforced pre-holdout spec freeze & reuse tracking; kept pine_source SHA-256
+  purely in memory or external non-production validation artifact.
+- Rev 6: Made HoldoutInspectionLedger durable append-only hash-chained on disk
+  outside /db_state.json; added RetentionCheckpoint before journal pruning;
+  enforced fail-closed file + directory fsync (DURABILITY_SYNC_FAILED); added
+  legacy /db_state.json backup genesis procedure; expanded FrozenEvaluationSpec
+  with evaluatorCodeHash, exchange, marketType, dataSourceIdentity, candle hashes.
+- Rev 7: Unified timestamp equations (entryLatencyMs = modeledEntryLatencyMs;
+  exitLatencyMs = modeledEntryLatencyMs + modeledExitDispatchDelayMs) with causal
+  ATR_bps reference prices (C[i].close entry, C[i+1].close exit); added exclusive
+  LEDGER.lock + durable pre-computation INSPECTION_RESERVED + STORE.lock; expanded
+  crash/concurrency tests.
+- Rev 8: Replaced self-hash/literal genesis approval with offline Ed25519 signature
+  verified against out-of-band OperatorTrustAnchor; published complete checkpoint
+  equations (H1)-(H6), (C1)-(C3), (R1)-(R7); formalized STORE.lock stale-lock
+  recovery; added COMMIT_OUTCOME_UNCERTAIN & HOLDOUT_RESERVATION_OUTCOME_UNCERTAIN
+  for post-rename dirFsync failure.
+- Rev 9: Enforced exact journal sequence continuity (S-GEN & S-SEQ: mutationCount==0
+  -> seqStart==prevSeqEnd==seqEnd; mutationCount>0 -> seqStart==prevSeqEnd+1,
+  seqEnd==prevSeqEnd+mutationCount); fixed liveEntryTs >= signalCalcTs (measured
+  latency independent of modeled latency); added complete raw numerical domain
+  rules & labeled formula a heuristic; formalized holdout ledger equations (L1)-(L5);
+  adopted RFC 8785 JCS + test vectors + pre-commit/release/unlink lock fencing.
+- Rev 10: Added C2-SUFFIX (verifies F+1..N through C[N] before publishing CP[F]);
+  added R4-UNPRUNED (validates J[1] & S[1] hashes/S-GEN for F=0); enforced permanent
+  holdoutPartitionId uniqueness (at most ONE INSPECTION_RESERVED per partition);
+  formalized 5-step LEDGER.lock recovery + AMBIGUOUS_DUAL_RECOVERY_LOCK; separated
+  live exit telemetry (liveScheduledExpiryTs = liveEntryTs + holdingDurationMs;
+  measuredExitDispatchDelayMs; exitDispatchModelDeltaMs; totalOverheadModelDeltaMs);
+  specified duplicate-aware JSON parser & derived latency domain guards.
+- Rev 11: Added deterministic reconciliation for all 5 single orphan ledger event
+  types (INSPECTION_RESERVED, COMPLETED, ABORTED, ABANDONED, REUSE_ATTEMPT_REJECTED);
+  added rawHoldoutObservationHash + TrustedCandleBundle provenance to defeat metadata
+  relabelling; added 5-state LEDGER.lock.recovering decision table (.supersede);
+  added __proto__ Object.create(null) parsing, non-enumerable property rejection,
+  RFC 8785 number edge vectors, PID/timestamp/TTL strict bounds, and derived
+  underflow guards (DERIVED_*_UNDERFLOW_TO_ZERO).
+- Rev 12: Added 5-crash-point orphan reconciliation state machine (CP-1..CP-5) and
+  7-condition isValidInterruptedReserveAbandonPair predicate; added non-exported
+  module-private WeakMap<object, InternalBundleProvenance> authenticity boundary in
+  candleCache.ts; published 10-point LEDGER.lock.recovering.supersede crash matrix
+  (depth cap = 1); clarified rawHoldoutObservationHash symbol/order invariance;
+  separated read-only orphan checkpoint reporting from write-lock .quarantine/
+  (atomic link + dirFsync + fenced unlink + dirFsync).
+- Rev 13 (Integrated with Audit): Refined reservation ownership/liveness checks
+  (introduced optional heartbeat question audited below), 0-indexed ledger genesis
+  & HEAD count equations (E[0] = LEDGER_GENESIS, first event E[1], entryCount =
+  lastEntryIndex + 1, resolving M+2 vs M+3), complete temp/fsync/rename/dirFsync
+  restart states (clarifying CP-4b under host power-loss vs kernel cache),
+  full (L1)-(L5) validation for CP-4b recovery pairs, trusted constructor boundary,
+  supersede Point 10(a) 8-invariant check, quarantine file/inode identity verification
+  (symlink/type refusal + collision handling), and raw observation vs metadata
+  provenance trade-off. Planned tests expanded to #65-#72 (72 total).
+- Final Read-Only Audit of Revision 13 (2026-11-28): Found 4 targeted gaps (see
+  Section 6 below) — Verdict: CONDITIONAL NO-GO pending those 4 exact closures,
+  NO architectural redesign needed.
+
+4. CORE STAGE 4A ARCHITECTURE & EQUATIONS SNAPSHOT
+--------------------------------------------------
+4.1 Offline Security Gate & Mutation Suspension (/src/engine/runtimeGuard.ts)
+- Validation Mode: OFFLINE_LIBRARY_AND_TEST_ONLY (no Express, no open TCP port).
+- assertHttpServerStartupAllowed() throws SECURITY_PREREQUISITE_UNMET prior to
+  server.listen(...) whenever Stage 3 security controls are absent; never relies
+  on 127.0.0.1 binding or X-Forwarded-For/Forwarded headers as auth.
+- SecurityPostureReport flags all 8 security controls + httpListenerStarted +
+  hostedPreviewAuthorized explicitly as false.
+- Suspends all 10 production mutation paths in /server.ts:
+  1) loadStateFromDisk forcing auto_evolve_active = true (1041-1042)
+  2) loadStateFromDisk mutating historical loss -> win & win_probability (1318-1334)
+  3) loadStateFromDisk auto-pruning/re-indexing strategies > 16 (1263-1280)
+  4) 45s setInterval auto-evolve loop (4499-4516)
+  5) resolveSignal post-settlement evolution hook (3595-3610) & coin flip (3549)
+  6) POST /api/strategies/auto-evolve (4473) -> STAGE4A_VALIDATION_ONLY
+  7) POST /api/strategies/evolve (4455) -> STAGE4A_VALIDATION_ONLY
+  8) POST /api/strategies/evolve-solo (5444) & pine_source overwrite (5397)
+  9) POST /api/strategies/create-smart (5105), /api/strategies/test (5530),
+     /api/strategies/prune, /api/brain/import (read-only allowed ephemerally)
+  10) cleanupAndRebenchmarkLegacyPool at boot (6593, 6687)
+
+4.2 Canonical Serialization (/src/engine/canonicalJson.ts)
+- Duplicate-aware strict recursive-descent JSON parser (parseStrictJsonNoDuplicateKeys)
+  allocating objects via Object.create(null) + Object.defineProperty (safe for
+  __proto__, constructor, prototype); rejects duplicate keys including Unicode aliases.
+- RFC 8785 JCS serializer: UTF-16 code-unit key sort, shortest ES2015+ finite number
+  serialization (-0 -> 0), UTF-8 without BOM or NFC/NFD normalization.
+- Rejects non-plain objects, accessors, non-enumerable own properties, symbol keys,
+  custom toJSON, undefined, NaN, Infinity, sparse arrays, lone UTF-16 surrogates,
+  and circular structures.
+
+4.3 Persistence, Genesis & Checkpoints (/src/engine/persistence.ts)
+- Offline Ed25519 signature in genesis.approval.sig.json verified against external
+  out-of-band OperatorTrustAnchor before any write; verifies SHA-256(legacyDb) ==
+  legacyDbSha256 == SHA-256(backupFile) == backupSha256 & exact counts (12/20/20/3).
+- Zero-gap 7-stage atomic commit: S[k] (pure state bytes) + J[k] + single atomic
+  CURRENT.commit.json rename (commitSelfSha256 + payloadSha256 + journalEntrySha256).
+- Strict Durability: mandatory fsyncFile before rename + mandatory fsyncDirectory
+  after rename. Failures fail closed (DURABILITY_SYNC_FAILED, powerLossDurable: false).
+- Post-rename dirFsync failure -> COMMIT_OUTCOME_UNCERTAIN: re-read CURRENT via
+  (R1)-(R7); if N+1 visible -> forbid duplicate N+2, allow idempotent dirFsync
+  repair only; if N visible -> quarantine orphans, allow 1 retry after dirFsync probe.
+- Equations:
+  * (S-GEN) k=1: parentGen=0, prev="GENESIS", mutationCount=0, seqStart=0, seqEnd=0
+  * (S-SEQ) k>=2: mutationCount==0 -> seqStart=prevSeqEnd & seqEnd=prevSeqEnd;
+                  mutationCount>0  -> seqStart=prevSeqEnd+1 & seqEnd=prevSeqEnd+mutationCount
+  * (C1)+(C2 prefix startGen..F)+(C2-SUFFIX F+1..N)+(C3) -> CP[F] synced before CURR
+    updated; only AFTER CURR sync may k < F snapshots/journals be unlinked.
+  * (R1)-(R7) including R4-UNPRUNED (F=0 validates S[1]/J[1]/C[0]/C[1]) and
+    R4-PRUNED (F>0 validates CP[F], S[F], J[F], F+1..N -> CURR, reporting
+    CHECKPOINT_ANCHORED_SUFFIX_ONLY without claiming reverification of deleted < F).
+- Cross-process STORE.lock (O_CREAT|O_EXCL, lockToken fencing pre-commit/release/unlink,
+  STORE.lock.recovering, ESRCH + TTL + host check, operator halt on corrupt/remote).
+
+4.4 Holdout Ledger, Anti-Relabelling & Walk-Forward (/src/engine/holdoutLedger.ts,
+    /src/engine/walkForwardEvaluator.ts, /src/engine/candleCache.ts)
+- Walk-forward: >= 3 chronological folds strictly on first 80% of closed bars;
+  >= 30 OOS trades required (else INSUFFICIENT_SAMPLE_REJECTED); Wilson 95% CI +
+  seeded bootstrap CI + pair/TF/regime breakdowns + candidatesEvaluatedCount.
+- Final 20% holdout: FrozenEvaluationSpec (evaluatorVersion, evaluatorCodeHash,
+  exchange, marketType, dataSourceIdentity, symbols, timeframe, walkForward &
+  holdout timestamps & hashes, rawHoldoutObservationHash, strategy/rules/thresholds,
+  latencyConfig, costConfigHash, specFreezeHash).
+- Producer Authenticity: module-private non-exported WeakMap in candleCache.ts
+  authenticates TrustedCandleBundle; caller plain objects, clones, modified copies,
+  and deserialized JSON fail with HOLDOUT_BLOCKED_UNAUTHENTICATED_BUNDLE_PRODUCER.
+- Dual Permanent Partition Uniqueness (L3-UNIQUE-DUAL): 0-indexed ledger
+  (E[0]=LEDGER_GENESIS, entryCount = lastEntryIndex + 1); at most ONE
+  INSPECTION_RESERVED per holdoutPartitionId AND per rawHoldoutObservationHash
+  (sorted per-series OHLCV 7-tuple hash; rejects symbol aliasing/reordering).
+- Lock & Orphan Recovery: LEDGER.lock + LEDGER.lock.recovering (5-state decision
+  table + 10-point depth-1 .supersede crash table); CP-1..CP-5 orphan state machine
+  plus all 5 single-orphan event types (RESERVED, COMPLETED, ABORTED, ABANDONED,
+  REUSE_ATTEMPT_REJECTED); fail-closed on missing/corrupt ledger or uncertain HEAD.
+
+4.5 Timeline, Latency Heuristic, Costs & PineScript (/src/engine/signalEvaluator.ts,
+    /src/engine/costModel.ts, /src/engine/pineParser.ts)
+- Modeled Historical Timeline (half-open bars [openTimeMs, closeTimeMs), hold = 1x TF):
+  * entryLatencyMs = modeledEntryLatencyMs
+  * exitLatencyMs  = modeledEntryLatencyMs + modeledExitDispatchDelayMs
+  * signalCalcTs = C[i].closeTimeMs; modeledExecutionEntryTs = C[i+1].openTimeMs + entryLatencyMs
+  * modeledExecutionExitTs = C[i+1].closeTimeMs + exitLatencyMs
+- Live Measured Timeline (strictly separated):
+  * liveEntryTs >= signalCalcTs; measuredEntryLatencyMs = liveEntryTs - signalCalcTs
+  * liveScheduledExpiryTs = liveEntryTs + holdingDurationMs
+  * liveSettlementTs >= liveScheduledExpiryTs
+  * measuredExitDispatchDelayMs = liveSettlementTs - liveScheduledExpiryTs
+  * entryLatencyModelDeltaMs, exitDispatchModelDeltaMs, totalOverheadModelDeltaMs
+- Latency Heuristic (labeled VOLATILITY_SCALED_LATENCY_UNCERTAINTY_HEURISTIC_NOT_EMPIRICAL_DISTRIBUTION):
+  * ATR_bps = (ATR14 / causalReferencePrice) * 10,000
+  * latencyUncertaintyBps = ATR_bps * sqrt(latencySeconds / barDurationSeconds)
+  * Entry causal ref: C[i].close & ATR14(C[0..i]); adjusted on C[i+1].open (+ LONG, - SHORT)
+  * Exit causal ref: C[i+1].close & ATR14(C[0..i+1]); adjusted on C[i+1].close (- LONG, + SHORT)
+  * Zero ATR or zero latency => exact 0; positive underflow/overflow/<=0 price fails closed.
+- Costs: configSource locked to 'UNCONFIGURED_BLOCKED' until operator supplies verified
+  makerFeeBps, takerFeeBps, spreadBpsBySymbol, slippageBpsBySymbol; TEST_FIXTURE_ONLY
+  stamped isTestFixtureResult: true, costValidated: false, productionEligible: false;
+  anti-double-counting sets appliedSpreadBps = 0 for LIVE_EXECUTABLE_BID_ASK; legacy
+  broker_slippage_pips = 0.4 preserved untouched and never converted.
+- PineScript: byte-for-byte pine_source untouched in /db_state.json; SHA-256 & rules
+  computed in memory / non-production artifact only; 15M/30M/1H/2H/4H regexes fixed.
+
+5. PLANNED FILE MANIFEST (NONE CREATED OR MODIFIED YET)
+--------------------------------------------------------
+- Pre-change backup (first step after authorization):
+  * /db_state.pre-stage4a.<ISO-ts>.backup.json + .sha256
+- New Stage 4A modules:
+  * /src/engine/canonicalJson.ts
+  * /src/engine/runtimeGuard.ts
+  * /src/engine/persistence.ts
+  * /src/engine/costModel.ts
+  * /src/engine/candleCache.ts
+  * /src/engine/pineParser.ts
+  * /src/engine/signalEvaluator.ts
+  * /src/engine/holdoutLedger.ts
+  * /src/engine/walkForwardEvaluator.ts
+  * /tests/stage4a-integrity.test.ts (planned test groups #1-#76; 0 executed)
+- Modified files: /src/types.ts (additive), /server.ts (Stage 4A wiring & guards only).
+- Untouched files: /db_state.json, /src/App.tsx, /src/components/*, /package.json.
+
+6. FINAL READ-ONLY AUDIT — 4 EXACT GAPS TO CLOSE BEFORE AUTHORIZATION
+---------------------------------------------------------------------
+Revision 13 was audited against Priorities 1-14 -> CONDITIONAL NO-GO until these 4
+exact items are resolved cleanly into Revision 14 (no architectural redesign needed):
+
+[GAP 1 — HIGH] Unaddressed synthetic/fallback paths found in /server.ts:
+  * server.ts:116-118 & 233-246: hardcoded fallbackPrice (BTC 68300, ETH 2060,
+    SOL 85) returned as 'Reference Fallback' with synthetic age_ms: 0 when live
+    & cache fail -> must return explicit QUOTE_UNAVAILABLE (null price/bid/ask).
+  * server.ts:1804-1820: Fear & Greed random-walk fallback -> DATA_UNAVAILABLE.
+  * server.ts:2481: randomized winRate = 0.68 + Math.random()*0.12 -> remove/quarantine.
+  * server.ts:5835-5870: synthetic ATR random-walk MFE/MAE ticks -> remove/quarantine.
+
+[GAP 2 — MEDIUM] Quarantine Step 3 vs Step 4 inode contradiction:
+  * Rev 13 Step 3 allowed EEXIST resumption on content hash alone even if (dev, ino)
+    differed, while Step 4 required exact (dev, ino) equality.
+  * Fix: Treat EEXIST as already-linked ONLY when dst is non-symlink regular file
+    with matching (dev, ino) AND matching H(dstBytes)==srcSha256; different-inode
+    same-content collisions increment suffix .1 .. .16 without overwriting.
+
+[GAP 3 — MEDIUM] Optional lock heartbeat + multi-symbol cutoff + symlink reads:
+  * Rev 13 mentioned optional lastHeartbeatAtUtc without syncing Point 10(a) TTL
+    check, States 1-5, or .heartbeat.*.tmp crash rules.
+    -> Fix (Recommended): Omit optional heartbeat renewal in Stage 4A (evaluations
+       take ms within fixed leaseTtlMs), OR formalize heartbeat schema, temp-file
+       cleanup, and max(acquiredAtUtc, lastHeartbeatAtUtc) checks everywhere.
+  * Multi-symbol bundles must enforce shared cutoff:
+    max(wfSeries[last].closeTimeMs) <= min(holdoutSeries[0].openTimeMs), else
+    HOLDOUT_BLOCKED_CROSS_SYMBOL_LEAKAGE.
+  * Enforce O_RDONLY | O_NOFOLLOW + regular-file fstat on all persistence & ledger
+    reads (not only quarantine), plus offline test seam for production adapter
+    validation logic without weakening WeakMap boundaries.
+
+[GAP 4 — HIGH (Scope Confirmation)] Binance Testnet & Execution Costs:
+  * Audit Priority #13 asked about Binance Testnet connectivity: /server.ts currently
+    has ZERO Binance Testnet integration (uses KuCoin Spot, Coinbase Spot, and
+    public Binance mainnet L2/Perp depth/funding only) and Stage 4A forbids live/order
+    execution and external HTTP/network side effects in validation.
+  * Confirm Binance Testnet / paper-fill telemetry remains OUT of offline Stage 4A
+    (scheduled post-Security in Stage 4C Shadow/Paper), and execution costs remain
+    UNCONFIGURED_BLOCKED until operator supplies verified maker/taker/spread/slippage.
+
+- Add Planned Test Groups #73-#76 for these 4 fixes (76 total planned; 0 executed).
+
+7. CONVERSATION UPDATE LOG (2026-12-06 -> 2026-12-10, STRICT READ-ONLY)
+------------------------------------------------------------------------
+- Track Reconciliation Completed:
+  * Earlier turns in this session (HERMES-STAGE4A-REV-14.8.8, REV-14.8.9, and
+    Phase 1 Evidence Recovery) audited prompts referencing an external/unattached
+    distributed corpus (Raft/L3 leases, ACTIVE_SESSION_LEASE, PreparedReceiptV2,
+    OP_CLEARANCE, WDRR scheduler, 69-finding register, PO-1..7, G1..8).
+  * Phase 1 Evidence Recovery verified 0 / 10 of those documents exist anywhere in
+    this workspace (marked BLOCKED) and confirmed via this file that the canonical
+    Stage 4A baseline for this repository is Rev 1 -> Rev 13 + Audit (Section 6).
+- Live Disk Verification (2026-12-10T01:34 PST):
+  * Confirmed /public/assets/aistudio/Paste_November_22__2026_-_10_43PM_6968962c
+    (631 lines: Stage 2 report SEC-1..7/DI-1..5/QR-1..6 + unapplied Stage 3 plan).
+  * Confirmed all GAP 1 /server.ts fallback & mutation lines remain live and
+    unpatched (116-118, 233-246, 1042, 1264-1280, 1804-1820, 2481, 3549,
+    3595-3610, 4499-4516, 5835-5878, 6593, 6687).
+  * Detected live drift in /db_state.json (14 strategies, id: 1 at Gen 29 1H,
+    id: 15 evolved Gen 231, 21 closed signals, 21 trade_insights) relative to the
+    01:05 PST snapshot (12 strategies, Gen 28 15M, 20 signals, 20 insights).
+  * Important Reminder for Genesis Approval: When Stage 4A implementation is
+    authorized, compute fresh SHA-256 and exact counts against /db_state.json at
+    backup/genesis time (do not hardcode stale 12/20/20/3 genesis counts if
+    running server.ts continues mutating /db_state.json beforehand).
+
+8. HOW TO CONTINUE IN THE NEXT CHAT
+-----------------------------------
+In your next chat inside this workspace, paste a message such as:
+  "Read /STAGE4A_REVISION_PROGRESS.txt (updated 2026-12-10T01:42 PST; live
+   /db_state.json has 14 strategies with Champion id: 1 Gen 29 1H, 21 signals,
+   21 trade_insights, 3 model_versions). Stay strictly read-only: resolve the 4
+   Section-6 audit gaps into Stage 4A Revision 14 (omit optional heartbeat,
+   exclude Binance Testnet until Stage 4C, keep Stage 4A offline-only, verify
+   fresh backup counts at authorization time), or wait for my approval before
+   modifying any code."
+================================================================================

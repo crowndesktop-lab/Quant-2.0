@@ -1,3 +1,21 @@
+let inMemoryBearerToken: string | null = null;
+const unauthorizedListeners = new Set<(message: string) => void>();
+
+export function setApiAuthToken(token: string | null): void {
+  inMemoryBearerToken = token && token.trim().length > 0 ? token.trim() : null;
+}
+
+export function getApiAuthToken(): string | null {
+  return inMemoryBearerToken;
+}
+
+export function subscribeApiUnauthorized(listener: (message: string) => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 export async function safeFetchJson<T = any>(
   input: RequestInfo | URL,
   init?: RequestInit & { retries?: number; timeoutMs?: number }
@@ -10,8 +28,13 @@ export async function safeFetchJson<T = any>(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const headers = new Headers(init?.headers);
+      if (inMemoryBearerToken && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${inMemoryBearerToken}`);
+      }
       const res = await fetch(input, {
         ...init,
+        headers,
         signal: init?.signal ?? controller.signal,
       });
       clearTimeout(timer);
@@ -53,6 +76,15 @@ export async function safeFetchJson<T = any>(
 
       if (!res.ok) {
         const serverMsg = parsed?.error || parsed?.message || `HTTP ${res.status} request failed`;
+        if (res.status === 401) {
+          unauthorizedListeners.forEach((cb) => {
+            try {
+              cb(serverMsg);
+            } catch {
+              // Ignore listener errors
+            }
+          });
+        }
         const err: any = new Error(serverMsg);
         err.status = res.status;
         err.payload = parsed;

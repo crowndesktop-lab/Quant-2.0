@@ -1,20 +1,32 @@
-__pycache__/
-*.py[cod]
-*.egg-info/
-env/
-venv/
-.venv/
-pyvenv.cfg
-bin/
-lib/
-lib64/
-share/
-include/
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Environment & local secrets
 .env
+.env.local
+.env.*.local
+!.env.example
 auth.json
 aws-config/
-gh/
+
+# Database & state backups (never commit or deploy scratch/backup snapshots)
+*.backup.json
+*.backup.json.sha256
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Scratch / platform artifacts
+.aistudio/
+public/assets/aistudio/
 *.lock
 *.log
 *.swp
 *.pid
+.DS_Store

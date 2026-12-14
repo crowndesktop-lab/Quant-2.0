@@ -20,6 +20,10 @@ export interface TradingSignal {
   take_profit?: number;
   risk_reward?: number;
   position_size?: number;
+  hrp_risk_multiplier?: number;
+  hrp_applied?: boolean;
+  unified_quant_score?: number | null;
+  unified_quant_side?: number | null;
   outcome_5m?: 'win' | 'loss' | 'pending';
   price_5m?: number;
   sentiment_val?: number;
@@ -48,11 +52,21 @@ export interface TradingSignal {
   orderbook_imbalance?: number;
   funding_rate_bps?: number;
   open_interest_usd?: number;
-  // Post-trade MFE/MAE path forensics
+  // Post-trade MFE/MAE path forensics & Triple-Barrier exit tracking
   mfe_pct?: number;
   mae_pct?: number;
   exit_margin_pct?: number;
   path_diagnosis?: 'CLEAN_FOLLOW_THROUGH' | 'LAST_SECOND_REVERSAL' | 'IMMEDIATE_ADVERSE_SWEEP' | 'CHOPPY_RECOVERY' | string;
+  exit_reason?: 'PROFIT_TAKE' | 'STOP_LOSS' | 'TRAILING_STOP' | 'BREAKEVEN_STOP' | 'VERTICAL_TIMEOUT' | string;
+  genome_v2_champion_id?: string | null;
+  entry_atr?: number;
+  trailing_activate_r?: number;
+  trailing_atr_mult?: number;
+  breakeven_r?: number;
+  peak_favorable_price?: number;
+  active_stop_loss?: number;
+  breakeven_engaged?: boolean;
+  trailing_engaged?: boolean;
 }
 
 export interface AssetMicrostructure {
@@ -235,5 +249,275 @@ export interface AiEngineStatus {
   last_fallback_reason?: string | null;
   analyst_tasks?: AiAnalystTaskStatus[];
 }
+
+export interface Stage4ASecurityPostureSummary {
+  stage: 'STAGE_4A_OFFLINE_INTEGRITY_VALIDATION';
+  validationMode: 'OFFLINE_LIBRARY_AND_TEST_ONLY';
+  allSecurityPrerequisitesMet: boolean;
+  httpListenerStarted: boolean;
+  hostedPreviewAuthorized: boolean;
+  mutationSuspensionActive: boolean;
+  suspendedMutationPathCount: number;
+  binanceTestnetMode: 'READ_ONLY_PUBLIC_MARKET_DATA_ONLY';
+  executionCostDefaultMode: 'UNCONFIGURED_BLOCKED';
+}
+
+export interface Stage4AHybridAdvisorySummary {
+  overallStatus: 'BLOCKED_FOR_PRODUCTION' | 'FIXTURE_VALIDATION_PASSED' | 'INSUFFICIENT_SAMPLE' | 'HOLDOUT_REJECTED';
+  productionEligible: boolean;
+  costValidated: boolean;
+  isTestFixtureResult: boolean;
+  verdictHash: string;
+  advisoryStatus: 'AI_ADVISORY_ATTACHED' | 'AI_ADVISORY_UNAVAILABLE' | 'AI_ADVISORY_DISABLED_OFFLINE';
+}
+
+export interface SqliteHealthSummary {
+  ok: boolean;
+  schemaVersion: number;
+  journalMode: string;
+  trialCountN: number;
+  labRunCount: number;
+  labCandidateCount: number;
+  ledgerEntryCount: number;
+}
+
+export interface AuthStatusSummary {
+  authRequiredForMutations: boolean;
+  envTokenConfigured: boolean;
+  adminPasswordClaimed: boolean;
+  claimAvailable: boolean;
+}
+
+export interface QuantAnalyticsSummary {
+  persistedTrialCountN: number;
+  deflatedSharpeProbability: number;
+  observedSharpe: number;
+  expectedMaxSharpeNull: number;
+  standardAnnualizedSharpe: number;
+  loAdjustedAnnualizedSharpe: number;
+  lag1Autocorrelation: number;
+  shrinkageIntensityDelta: number;
+  isPositiveSemiDefinite: boolean;
+}
+
+export interface EvolutionLabCandidateSummary {
+  candidateId: string;
+  runId: string;
+  parentStrategyId: number;
+  name: string;
+  timeframe: string;
+  oosTrades: number;
+  oosWinRate: number;
+  oosSharpe: number;
+  loAdjustedSharpe: number;
+  deflatedSharpeProb: number;
+  trialCountN: number;
+  costValidated: boolean;
+  isTestFixtureResult: boolean;
+  productionEligible: boolean;
+  overallStatus: string;
+  verdictHash: string;
+  createdAtUtc: string;
+}
+
+export type QuantAssetClass = 'EQUITY' | 'ETF' | 'FUTURES' | 'FX' | 'CRYPTO';
+export type QuantRegimeLabel = 'CALM' | 'NEUTRAL_CHOP' | 'HIGH_VOL_STRESS';
+
+export interface HmmRegimePoint {
+  barIndex: number;
+  ts_utc: number;
+  pCalm: number;
+  pChop: number;
+  pStress: number;
+  dominantRegime: QuantRegimeLabel;
+  exposureMultiplier: number;
+  modelVersion: string;
+}
+
+export interface QuantReliabilityBin {
+  binIndex: number;
+  lowerBound: number;
+  upperBound: number;
+  count: number;
+  meanPredictedProb: number;
+  observedFrequency: number;
+  absCalibrationGap: number;
+}
+
+export interface QuantEdgeReport {
+  symbol: string;
+  timeframe: string;
+  assetClass: QuantAssetClass;
+  barsAnalyzed: number;
+  annualizationPeriodsPerYear: number;
+  volatility: {
+    estimatorRequested: string;
+    latestEstimatorUsed: string;
+    latestPerBarVol: number;
+    latestAnnualizedVol: number;
+    latestLaggedAnnualizedVol: number;
+    driftFallbackTriggeredCount: number;
+    volTargetStep: {
+      idealWeight: number;
+      executedWeight: number;
+      rebalanced: boolean;
+      effectiveBand: number;
+      stressOverrideActive: boolean;
+      turnover: number;
+    };
+    rebalanceCount: number;
+    turnoverReducedPct: number;
+  };
+  hmmRegime: {
+    latestPoint: HmmRegimePoint | null;
+    refitsAttempted: number;
+    refitsAccepted: number;
+    temperatureTau: number;
+    recentHistory: HmmRegimePoint[];
+  };
+  labelingAndCalibration: {
+    cusumEventCount: number;
+    tripleBarrierCount: number;
+    tieBreakStopLossCount: number;
+    effectiveIndependentSamples: number;
+    meanUniqueness: number;
+    calibratorMethodUsed: 'PLATT' | 'BETA' | 'ISOTONIC';
+    calibrationDiagnostics: {
+      sampleCount: number;
+      brierScore: number;
+      ece10: number;
+      mce10: number;
+      calibrationIntercept: number;
+      calibrationSlope: number;
+      reliabilityBins: QuantReliabilityBin[];
+    };
+    latestBetSize: number;
+    latestCalibratedProb: number;
+  };
+  executionCost: {
+    notionalUsd: number;
+    commissionBps: number;
+    halfSpreadBps: number;
+    squareRootImpactBps: number;
+    fundingBps: number;
+    borrowBps: number;
+    totalOneWayCostBps: number;
+    totalRoundTripCostBps: number;
+    totalOneWayCostUsd: number;
+    feeMicro: string;
+    impactMicro: string;
+    fundingMicro: string;
+    borrowMicro: string;
+  };
+  validation: {
+    cpcv: {
+      numGroupsN: number;
+      numTestGroupsK: number;
+      totalSplits: number;
+      totalPathsPhi: number;
+      embargoBars: number;
+      totalPurgedEvents: number;
+      totalEmbargoedEvents: number;
+      pathSharpes: number[];
+      medianOosSr: number;
+      p10OosSr: number;
+      meanOosSr: number;
+    };
+    pbo: {
+      numSubsetsS: number;
+      combinationsEvaluated: number;
+      strategyCountM: number;
+      pbo: number;
+      medianLogit: number;
+      logits: number[];
+      probNegativeOosSr: number;
+    };
+    dsrAndMinBtl: {
+      nObs: number;
+      trialCountN: number;
+      perBarSr: number;
+      annualizedSr: number;
+      skewnessGamma3: number;
+      rawKurtosisGamma4: number;
+      expectedMaxSrNull: number;
+      dsr: number;
+      minBtlYears: number;
+      observedBacktestYears: number;
+      passesDsrGate: boolean;
+      passesMinBtlGate: boolean;
+    };
+    loSharpe: {
+      perBarSr: number;
+      standardAnnualizedSr: number;
+      loAdjustedAnnualizedSr: number;
+      lag1Autocorrelation: number;
+      etaQ: number;
+      overstatementRatio: number;
+    };
+    promotionVerdict: {
+      status: 'PROMOTED' | 'CANDIDATE_SHADOW' | 'REJECTED';
+      allPassed: boolean;
+      gates: {
+        pboPass: boolean;
+        dsrPass: boolean;
+        cpcvP10Pass: boolean;
+        loNetSrPass: boolean;
+        minBtlPass: boolean;
+        calibrationEcePass: boolean;
+        minSamplePass: boolean;
+      };
+      unmetReasons: string[];
+    };
+  };
+  generatedAtUtc: string;
+}
+
+export interface QuantEdgeDiagnosticsResponse {
+  success: boolean;
+  dataSource?: string;
+  report?: QuantEdgeReport;
+  workerPool?: {
+    maxWorkers: number;
+    activeWorkers: number;
+    busyWorkers: number;
+    queuedTasks: number;
+    shuttingDown: boolean;
+  };
+  dbStats?: {
+    ok: boolean;
+    schemaVersion: number;
+    journalMode: string;
+    ohlcvBarsCount: number;
+    hmmHistoryCount: number;
+    researchTrialsCount: number;
+    ledgerEntriesCount: number;
+    appStateKvCount: number;
+  };
+  code?: string;
+  error?: string;
+}
+
+export interface ResearchTrialSummary {
+  trial_id: string;
+  strategy_id: string;
+  params_json: string;
+  created_at: string;
+  n_obs: number;
+  per_bar_sr: number;
+  ann_sr: number;
+  skew: number;
+  raw_kurt: number;
+  net_sr_lo: number;
+  cpcv_p10_sr: number;
+  pbo: number;
+  dsr: number;
+  min_btl_years: number;
+  oos_brier: number;
+  oos_ece: number;
+  promoted_status: string;
+}
+
+
+
 
 

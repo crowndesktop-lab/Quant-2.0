@@ -66,12 +66,14 @@ import {
   AiEngineStatus,
   AssetMicrostructure
 } from './types';
-import { safeFetchJson } from './utils/api';
+import { getApiAuthToken, safeFetchJson, setApiAuthToken, subscribeApiUnauthorized } from './utils/api';
 import { MarketSessionBanner } from './components/MarketSessionBanner';
 import { LiveMarketTickerTape } from './components/LiveMarketTickerTape';
 import { LiveTradingViewChart } from './components/LiveTradingViewChart';
 import { LiveQuantChart } from './components/LiveQuantChart';
 import { StrategyCorrelationMatrix } from './components/StrategyCorrelationMatrix';
+import { QuantEdgePanel } from './components/QuantEdgePanel';
+import { GenomeV2Studio } from './components/GenomeV2Studio';
 
 const renderCustomMarkdown = (text: string) => {
   if (!text) return null;
@@ -295,7 +297,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'signals' | 'strategies' | 'analyst' | 'thresholds' | 'backtest' | 'brain'>('signals');
   const [marketFilter, setMarketFilter] = useState<'all' | 'crypto' | 'forex'>('all');
   const [strategyMarketFilter, setStrategyMarketFilter] = useState<'all' | 'crypto' | 'forex'>('all');
-  const [labSubView, setLabSubView] = useState<'strategies' | 'pairs_matrix' | 'correlation_matrix'>('strategies');
+  const [labSubView, setLabSubView] = useState<'strategies' | 'pairs_matrix' | 'correlation_matrix' | 'quant_edge' | 'genome_v2'>('strategies');
   const [strategySortBy, setStrategySortBy] = useState<'score' | 'winrate' | 'sharpe' | 'generation'>('score');
   const [expandedStrategyId, setExpandedStrategyId] = useState<number | null>(null);
   const [pairSearchQuery, setPairSearchQuery] = useState('');
@@ -317,6 +319,76 @@ export default function App() {
       setUiNotice(null);
     }, 5000);
   };
+
+  // Global Operator Session Unlock / First-Run Admin Setup Modal (in-memory Bearer token only)
+  const [operatorAuthOpen, setOperatorAuthOpen] = useState(false);
+  const [operatorAuthStatus, setOperatorAuthStatus] = useState<{
+    claimAvailable: boolean;
+    adminPasswordClaimed: boolean;
+    envTokenConfigured: boolean;
+  } | null>(null);
+  const [operatorPasscode, setOperatorPasscode] = useState('');
+  const [operatorAuthBusy, setOperatorAuthBusy] = useState(false);
+  const [operatorAuthError, setOperatorAuthError] = useState<string | null>(null);
+
+  const openOperatorAuthModal = async () => {
+    setOperatorAuthError(null);
+    setOperatorAuthOpen(true);
+    try {
+      const st = await safeFetchJson('/api/auth/status');
+      setOperatorAuthStatus({
+        claimAvailable: Boolean(st?.claimAvailable),
+        adminPasswordClaimed: Boolean(st?.adminPasswordClaimed),
+        envTokenConfigured: Boolean(st?.envTokenConfigured),
+      });
+    } catch {
+      // Keep modal open even if status check retries
+    }
+  };
+
+  useEffect(() => {
+    return subscribeApiUnauthorized(() => {
+      void openOperatorAuthModal();
+    });
+  }, []);
+
+  const handleOperatorAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const minLen = operatorAuthStatus?.claimAvailable ? 12 : 8;
+    if (operatorPasscode.trim().length < minLen) {
+      setOperatorAuthError(`Passcode must be at least ${minLen} characters.`);
+      return;
+    }
+    setOperatorAuthBusy(true);
+    setOperatorAuthError(null);
+    try {
+      const endpoint = operatorAuthStatus?.claimAvailable ? '/api/auth/claim' : '/api/auth/login';
+      const res = await safeFetchJson(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: operatorPasscode.trim() }),
+      });
+      if (res?.token) {
+        setApiAuthToken(res.token);
+        setOperatorPasscode('');
+        setOperatorAuthOpen(false);
+        setOperatorAuthStatus((prev) =>
+          prev ? { ...prev, claimAvailable: false, adminPasswordClaimed: true } : prev
+        );
+        showNotice(
+          'success',
+          endpoint === '/api/auth/claim'
+            ? 'Operator admin passcode saved and session unlocked.'
+            : 'Operator session unlocked. You can now retry your action.'
+        );
+      }
+    } catch (err: any) {
+      setOperatorAuthError(err?.message || 'Passcode rejected.');
+    } finally {
+      setOperatorAuthBusy(false);
+    }
+  };
+
   const [confirmPrunePool, setConfirmPrunePool] = useState(false);
   const dismissedAuditAtRef = useRef<string | null>(null);
   const latestAuditAtRef = useRef<string | null>(null);
@@ -1259,6 +1331,10 @@ export default function App() {
         showNotice('error', data.message || "Failed to run high-probability backtest.");
       }
     } catch (err: any) {
+      if (err?.status === 401) {
+        showNotice('info', 'Operator session required — unlock or set your admin passcode to run backtests.');
+        return;
+      }
       console.error(err);
       showNotice('error', err?.message || "Backtest request failed.");
     } finally {
@@ -1296,8 +1372,15 @@ export default function App() {
         { role: 'model' as const, text: data.text, modelUsed: data.modelUsed || aiEngineStatus?.model_id }
       ]);
     } catch (err: any) {
-      console.error(err);
-      setBrainMessages(prev => [...prev, { role: 'model' as const, text: `⚠️ **Neural Error**: ${err.message || "Failed to connect to the central intelligence module."}` }]);
+      if (err?.status === 401) {
+        setBrainMessages(prev => [
+          ...prev,
+          { role: 'model' as const, text: 'Operator session required — unlock or create your admin passcode in the prompt to use Brain Chat.' }
+        ]);
+      } else {
+        console.error(err);
+        setBrainMessages(prev => [...prev, { role: 'model' as const, text: `⚠️ **Neural Error**: ${err.message || "Failed to connect to the central intelligence module."}` }]);
+      }
     } finally {
       setBrainLoading(false);
     }
@@ -1305,6 +1388,11 @@ export default function App() {
 
   const triggerScan = async () => {
     if (scanningInProgressRef.current) return;
+    if (!getApiAuthToken()) {
+      void openOperatorAuthModal();
+      showNotice('info', 'Operator session required — unlock or create your 12+ char admin passcode to run a manual scan.');
+      return;
+    }
     scanningInProgressRef.current = true;
     setScanningInProgress(true);
     setScanProgress(5);
@@ -1347,7 +1435,9 @@ export default function App() {
       }
     } catch (err: any) {
       clearInterval(interval);
-      if (err?.isTransientNetworkError) {
+      if (err?.status === 401) {
+        showNotice('info', 'Operator session required — unlock or set your admin passcode to run a scan.');
+      } else if (err?.isTransientNetworkError) {
         setScanNotice({
           type: 'ranging',
           message: 'Live scanner reconnecting after brief network/server refresh...'
@@ -1365,6 +1455,11 @@ export default function App() {
 
   const triggerAnalystBatch = async (forceFullAudit: boolean = false) => {
     if (analystInProgress) return;
+    if (!getApiAuthToken()) {
+      void openOperatorAuthModal();
+      showNotice('info', 'Operator session required — unlock or create your 12+ char admin passcode to run the AI Analyst audit.');
+      return;
+    }
     setAnalystInProgress(true);
     dismissedBatchIdRef.current = null;
     try {
@@ -1390,8 +1485,12 @@ export default function App() {
       }
       await fetchState();
     } catch (err: any) {
-      console.error(err);
-      showNotice('error', err?.message || 'AI Analyst batch failed.');
+      if (err?.status === 401) {
+        showNotice('info', 'Operator session expired or locked — unlock your session to run the AI Analyst audit.');
+      } else {
+        console.warn('[AI Analyst]', err?.message || 'AI Analyst batch failed.');
+        showNotice('error', err?.message || 'AI Analyst batch failed.');
+      }
     } finally {
       setAnalystInProgress(false);
     }
@@ -1399,14 +1498,23 @@ export default function App() {
 
   const triggerOptimization = async () => {
     if (optimizeInProgress) return;
+    if (!getApiAuthToken()) {
+      void openOperatorAuthModal();
+      showNotice('info', 'Operator session required — unlock or set your admin passcode to optimize thresholds.');
+      return;
+    }
     setOptimizeInProgress(true);
     try {
       await safeFetchJson('/api/thresholds/optimize', { method: 'POST' });
       await fetchState();
       showNotice('success', 'Adaptive threshold optimization complete.');
     } catch (err: any) {
-      console.error(err);
-      showNotice('error', err?.message || 'Threshold optimization failed.');
+      if (err?.status === 401) {
+        showNotice('info', 'Operator session required — unlock your session to optimize thresholds.');
+      } else {
+        console.warn('[Optimize]', err?.message || 'Threshold optimization failed.');
+        showNotice('error', err?.message || 'Threshold optimization failed.');
+      }
     } finally {
       setOptimizeInProgress(false);
     }
@@ -1414,14 +1522,23 @@ export default function App() {
 
   const triggerRetraining = async () => {
     if (retrainInProgress) return;
+    if (!getApiAuthToken()) {
+      void openOperatorAuthModal();
+      showNotice('info', 'Operator session required — unlock or set your admin passcode to retrain model weights.');
+      return;
+    }
     setRetrainInProgress(true);
     try {
       await safeFetchJson('/api/model/retrain', { method: 'POST' });
       await fetchState();
       showNotice('success', 'ML Ensemble model weights retrained & synced.');
     } catch (err: any) {
-      console.error(err);
-      showNotice('error', err?.message || 'Model retraining failed.');
+      if (err?.status === 401) {
+        showNotice('info', 'Operator session required — unlock your session to retrain model weights.');
+      } else {
+        console.warn('[Retrain]', err?.message || 'Model retraining failed.');
+        showNotice('error', err?.message || 'Model retraining failed.');
+      }
     } finally {
       setRetrainInProgress(false);
     }
@@ -4007,9 +4124,11 @@ export default function App() {
                             const graceSecsLeft = Math.max(0, Math.ceil((gracePeriodMs - elapsedMsSinceCreation) / 1000));
                             const isManuallyCopied = manuallyExecutedSignals.includes(sig.id);
 
+                            const sigKey = `${sig.id}-${sig.timestamp}`;
+
                             return (
                               <motion.div
-                                key={sig.id}
+                                key={sigKey}
                                 layout
                                 initial={{ opacity: 0, y: 10 }}
                                 animate={{ opacity: 1, y: 0 }}
@@ -4222,9 +4341,9 @@ export default function App() {
                                     />
                                   </div>
                                 )}
-                                <AnimatePresence key={"ap-" + sig.id}>
+                                <AnimatePresence key={`ap-${sigKey}`}>
                                   {selectedSignal?.id === sig.id && (
-                                    <motion.div key={"drawer-" + sig.id} initial={{ height: 0, opacity: 0 }}
+                                    <motion.div key={`drawer-${sigKey}`} initial={{ height: 0, opacity: 0 }}
                                       animate={{ height: 'auto', opacity: 1 }}
                                       exit={{ height: 0, opacity: 0 }}
                                       className="overflow-hidden mt-3 pt-3 border-t border-indigo-500/20"
@@ -4469,9 +4588,11 @@ export default function App() {
                               const graceSecsLeft = Math.max(0, Math.ceil((gracePeriodMs - elapsedMsSinceCreation) / 1000));
                               const isManuallyCopied = manuallyExecutedSignals.includes(sig.id);
 
+                              const sigKey = `${sig.id}-${sig.timestamp}`;
+
                               return (
-<Fragment key={sig.id}>
-<motion.tr key={"tr-" + sig.id}
+<Fragment key={sigKey}>
+<motion.tr key={`tr-${sigKey}`}
 
                                   layout
                                   initial={{ opacity: 0, y: 10 }}
@@ -4649,15 +4770,15 @@ export default function App() {
                                   </div>
                                 </td>
                               </motion.tr>
-                              <AnimatePresence key={"ap-" + sig.id}>
+                              <AnimatePresence key={`ap-${sigKey}`}>
                                 {selectedSignal?.id === sig.id && (
-                                  <motion.tr key={"tr-drawer-" + sig.id} initial={{ opacity: 0 }}
+                                  <motion.tr key={`tr-drawer-${sigKey}`} initial={{ opacity: 0 }}
                                     animate={{ opacity: 1 }}
                                     exit={{ opacity: 0 }}
                                     className="bg-[#0c1122]/80 border-b border-[#1e293b]/50 overflow-hidden"
                                   >
                                     <td colSpan={8} className="p-0">
-                                      <motion.div key={"drawer-" + sig.id} initial={{ height: 0, opacity: 0 }}
+                                      <motion.div key={`drawer-${sigKey}`} initial={{ height: 0, opacity: 0 }}
                                         animate={{ height: 'auto', opacity: 1 }}
                                         exit={{ height: 0, opacity: 0 }}
                                         transition={{ duration: 0.2 }}
@@ -5609,10 +5730,34 @@ export default function App() {
                             ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md border border-purple-400/30'
                             : 'text-slate-400 hover:text-white'
                         }`}
-                        title="Visualize pairwise performance correlation across strategy generations to identify genetic clusters"
+                        title="Visualize pairwise performance correlation and HRP allocation across strategy generations"
                       >
                         <GitCommit size={14} className={labSubView === 'correlation_matrix' ? 'text-purple-200' : 'text-purple-400'} />
-                        <span>Correlation Matrix</span>
+                        <span>Correlation &amp; HRP</span>
+                      </button>
+                      <button
+                        onClick={() => setLabSubView('quant_edge')}
+                        className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                          labSubView === 'quant_edge'
+                            ? 'bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-md border border-cyan-400/30'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                        title="Inspect Causal 3-State HMM regimes, OHLC volatility targeting, probability calibration, and CPCV/PBO/DSR promotion gates"
+                      >
+                        <Cpu size={14} className={labSubView === 'quant_edge' ? 'text-cyan-100' : 'text-cyan-400'} />
+                        <span>Quant Edge &amp; HMM</span>
+                      </button>
+                      <button
+                        onClick={() => setLabSubView('genome_v2')}
+                        className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                          labSubView === 'genome_v2'
+                            ? 'bg-gradient-to-r from-emerald-600 to-indigo-600 text-white shadow-md border border-emerald-400/30'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                        title="Unified Genome v2 Evolution Studio: Hybrid NSGA-II + DE + MAP-Elites, 5-Chromosome AST Inspector, ±10% Plateau Check & Pine v5/v6 Workbench"
+                      >
+                        <Dna size={14} className={labSubView === 'genome_v2' ? 'text-emerald-100' : 'text-emerald-400'} />
+                        <span>Genome v2 Studio</span>
                       </button>
                     </div>
 
@@ -6229,7 +6374,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* SUB-VIEW 3: STRATEGY CORRELATION MATRIX & GENETIC CLUSTERS */}
+                  {/* SUB-VIEW 3: STRATEGY CORRELATION MATRIX & HRP ALLOCATION */}
                   {labSubView === 'correlation_matrix' && (
                     <StrategyCorrelationMatrix
                       strategies={filteredStrategies.length > 0 ? filteredStrategies : strategies}
@@ -6242,6 +6387,19 @@ export default function App() {
                         handleRunLiveStrategyTest(stratId, false);
                       }}
                     />
+                  )}
+
+                  {/* SUB-VIEW 4: INSTITUTIONAL QUANT EDGE & CAUSAL HMM DIAGNOSTICS */}
+                  {labSubView === 'quant_edge' && (
+                    <QuantEdgePanel
+                      defaultSymbol={selectedAssetFilter && selectedAssetFilter !== 'ALL' ? selectedAssetFilter : 'BTC/USDT'}
+                      defaultTimeframe="15m"
+                    />
+                  )}
+
+                  {/* SUB-VIEW 5: GENOME v2 EVOLUTION STUDIO (NSGA-II + DE + MAP-ELITES + PINE v5/v6 WORKBENCH) */}
+                  {labSubView === 'genome_v2' && (
+                    <GenomeV2Studio strategies={strategies} />
                   )}
                 </motion.div>
               )}
@@ -7663,6 +7821,90 @@ export default function App() {
           <span>{isSideMenuOpen ? 'CLOSE' : 'MENU'}</span>
         </button>
       </div>
+
+      {/* GLOBAL OPERATOR SESSION UNLOCK / FIRST-RUN ADMIN SETUP MODAL */}
+      {operatorAuthOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Operator Session Authentication"
+        >
+          <form
+            onSubmit={handleOperatorAuthSubmit}
+            className="w-full max-w-md bg-[#0b1120] border border-slate-800 rounded-xl p-5 shadow-2xl flex flex-col gap-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <ShieldCheck size={16} className="text-indigo-400" />
+                  <span>
+                    {operatorAuthStatus?.claimAvailable
+                      ? 'First-Run Operator Setup'
+                      : 'Unlock Operator Session'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  {operatorAuthStatus?.claimAvailable
+                    ? 'Create a 12+ character operator passcode to secure protected actions (AI Analyst, scanning, cost calibration, evolution, and champion approval).'
+                    : 'Enter your operator passcode to authorize protected mutations for this session.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOperatorAuthOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <label className="flex flex-col gap-1.5 text-xs text-slate-300">
+              <span>{operatorAuthStatus?.claimAvailable ? 'New Admin Passcode (min 12 chars)' : 'Operator Passcode'}</span>
+              <input
+                type="password"
+                autoFocus
+                minLength={operatorAuthStatus?.claimAvailable ? 12 : 8}
+                value={operatorPasscode}
+                onChange={(e) => setOperatorPasscode(e.target.value)}
+                placeholder={operatorAuthStatus?.claimAvailable ? 'Enter 12+ character passcode...' : 'Enter operator passcode...'}
+                className="bg-[#060911] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              />
+            </label>
+
+            {operatorAuthError && (
+              <div className="text-xs text-rose-300 bg-rose-950/40 border border-rose-900/60 rounded-lg px-3 py-2">
+                {operatorAuthError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setOperatorAuthOpen(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  operatorAuthBusy ||
+                  operatorPasscode.trim().length < (operatorAuthStatus?.claimAvailable ? 12 : 8)
+                }
+                className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {operatorAuthBusy
+                  ? 'Verifying...'
+                  : operatorAuthStatus?.claimAvailable
+                    ? 'Save Admin Passcode'
+                    : 'Unlock Session'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
     </div>
   );

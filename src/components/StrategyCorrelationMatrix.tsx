@@ -12,6 +12,8 @@ import {
   Dna
 } from 'lucide-react';
 import { TradingStrategy, TradingSignal } from '../types';
+import { computeLedoitWolfShrinkage } from '../engine/quantAnalytics';
+import { computeHrpAllocation } from '../../server/quant/portfolio';
 
 interface StrategyCorrelationMatrixProps {
   strategies: TradingStrategy[];
@@ -126,6 +128,8 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
   const [genFilter, setGenFilter] = useState<'all' | 'diverse' | number>('diverse');
   const [marketCondition, setMarketCondition] = useState<'all_candles' | 'high_volatility' | 'ranging' | 'trending'>('all_candles');
   const [showClusterGuide, setShowClusterGuide] = useState(false);
+  const [useLedoitWolf, setUseLedoitWolf] = useState(true);
+  const [useHrpOrder, setUseHrpOrder] = useState(true);
 
   // Available unique generations sorted ascending
   const generations = useMemo(() => {
@@ -290,7 +294,29 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
     return vectors;
   }, [activeStrategies, marketCondition, signals]);
 
-  // Compute pairwise Pearson correlation matrix
+  // Compute Ledoit-Wolf shrinkage covariance & correlation matrix (Σ_LW = δF + (1 - δ)S)
+  const ledoitWolfAnalysis = useMemo(() => {
+    const seriesList = activeStrategies.map((s) => strategyVectors[s.id] || []);
+    return computeLedoitWolfShrinkage(seriesList);
+  }, [activeStrategies, strategyVectors]);
+
+  // Compute Hierarchical Risk Parity (HRP) quasi-diagonal ordering & inverse-variance weights
+  const hrpAnalysis = useMemo(() => {
+    const seriesList = activeStrategies.map((s) => strategyVectors[s.id] || []);
+    const names = activeStrategies.map((s) => s.name);
+    return computeHrpAllocation(seriesList, names);
+  }, [activeStrategies, strategyVectors]);
+
+  const displayStrategies = useMemo(() => {
+    if (!useHrpOrder || hrpAnalysis.quasiDiagonalOrder.length !== activeStrategies.length) {
+      return activeStrategies;
+    }
+    return hrpAnalysis.quasiDiagonalOrder
+      .map((idx) => activeStrategies[idx])
+      .filter((s): s is TradingStrategy => Boolean(s));
+  }, [activeStrategies, hrpAnalysis, useHrpOrder]);
+
+  // Compute pairwise correlation matrix (Ledoit-Wolf shrunk by default, toggleable to raw sample Pearson)
   const correlationMatrix = useMemo(() => {
     const matrix: Record<string, number> = {};
 
@@ -304,6 +330,12 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
 
         if (a.id === b.id) {
           matrix[`${a.id}_${b.id}`] = 1.0;
+        } else if (useLedoitWolf) {
+          const shrunkVal = ledoitWolfAnalysis.shrunkCorrelation[i]?.[j];
+          matrix[`${a.id}_${b.id}`] =
+            typeof shrunkVal === 'number'
+              ? parseFloat(shrunkVal.toFixed(3))
+              : calculatePearsonCorrelation(vecA, vecB);
         } else {
           matrix[`${a.id}_${b.id}`] = calculatePearsonCorrelation(vecA, vecB);
         }
@@ -311,7 +343,7 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
     }
 
     return matrix;
-  }, [activeStrategies, strategyVectors]);
+  }, [activeStrategies, strategyVectors, useLedoitWolf, ledoitWolfAnalysis]);
 
   // Compute genuine intra-cluster average correlation for each genetic cluster
   const clusterAnalysis = useMemo(() => {
@@ -450,6 +482,31 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <div
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-mono bg-[#060911] border border-cyan-500/30 text-cyan-300 flex items-center gap-2"
+              title="Ledoit-Wolf Shrinkage Intensity δ (0 = raw sample covariance, 1 = full constant-correlation target)"
+            >
+              <span>
+                Ledoit-Wolf <strong className="text-white">δ = {(ledoitWolfAnalysis.shrinkageIntensityDelta * 100).toFixed(1)}%</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span className={ledoitWolfAnalysis.isPositiveSemiDefinite ? 'text-emerald-400' : 'text-amber-400'}>
+                {ledoitWolfAnalysis.isPositiveSemiDefinite ? 'PSD Verified' : 'Ill-Conditioned'}
+              </span>
+            </div>
+            <button
+              onClick={() => setUseLedoitWolf((prev) => !prev)}
+              className="px-3 py-1.5 rounded-xl text-xs font-mono font-bold bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-300 border border-cyan-500/30 transition-all cursor-pointer"
+            >
+              {useLedoitWolf ? 'Estimator: Ledoit-Wolf' : 'Estimator: Raw Sample r'}
+            </button>
+            <button
+              onClick={() => setUseHrpOrder((prev) => !prev)}
+              className="px-3 py-1.5 rounded-xl text-xs font-mono font-bold bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-500/30 transition-all cursor-pointer"
+              title="Toggle Hierarchical Risk Parity (HRP) single-linkage quasi-diagonal matrix ordering"
+            >
+              {useHrpOrder ? 'Order: HRP Quasi-Diag' : 'Order: Cohort'}
+            </button>
             <button
               onClick={() => setShowClusterGuide((prev) => !prev)}
               className="px-3 py-1.5 rounded-xl text-xs font-mono font-bold bg-indigo-950/60 hover:bg-indigo-900/60 text-indigo-300 border border-indigo-500/30 transition-all cursor-pointer flex items-center gap-1.5"
@@ -599,7 +656,7 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
                   <th className="p-2 text-left text-[10px] uppercase text-slate-400 bg-[#090d16] rounded-tl-xl border border-slate-800/80 min-w-[155px]">
                     Strategy \ Strategy
                   </th>
-                  {activeStrategies.map((colStrat) => (
+                  {displayStrategies.map((colStrat) => (
                     <th
                       key={colStrat.id}
                       className="p-2 text-center text-[10px] uppercase text-slate-300 bg-[#090d16] border border-slate-800/80 min-w-[78px]"
@@ -612,7 +669,9 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
                 </tr>
               </thead>
               <tbody>
-                {activeStrategies.map((rowStrat) => (
+                {displayStrategies.map((rowStrat) => {
+                  const hrpWeightPct = ((hrpAnalysis.weightsByAsset[rowStrat.name] ?? 0) * 100);
+                  return (
                   <tr key={rowStrat.id}>
                     {/* Row Header */}
                     <td className="p-2.5 bg-[#090d16]/90 border border-slate-800/80 text-left">
@@ -625,12 +684,12 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
                         </span>
                       </div>
                       <div className="text-[9px] text-slate-500 mt-0.5 tabular-nums">
-                        WR: {(rowStrat.last_wr * 100).toFixed(0)}% • PF: {rowStrat.last_pf}
+                        WR: {(rowStrat.last_wr * 100).toFixed(0)}% · HRP: <span className="text-emerald-400 font-semibold">{hrpWeightPct.toFixed(1)}%</span>
                       </div>
                     </td>
 
                     {/* Matrix Cells */}
-                    {activeStrategies.map((colStrat) => {
+                    {displayStrategies.map((colStrat) => {
                       const isDiagonal = rowStrat.id === colStrat.id;
                       const r = isDiagonal ? 1.0 : (correlationMatrix[`${rowStrat.id}_${colStrat.id}`] ?? 0);
                       const style = getCorrelationColor(r);
@@ -655,9 +714,48 @@ export const StrategyCorrelationMatrix: React.FC<StrategyCorrelationMatrixProps>
                       );
                     })}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* HRP OPTIMAL ALLOCATION WEIGHTS STRIP */}
+        {displayStrategies.length >= 2 && (
+          <div className="mt-4 pt-3.5 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 text-[11px] font-mono">
+              <span className="text-slate-200 font-bold uppercase tracking-wider">
+                HRP Optimal Capital Allocation (Quasi-Diagonal Recursive Bisection)
+              </span>
+              <span className="text-slate-400 tabular-nums">
+                Sum: {(hrpAnalysis.weights.reduce((a, b) => a + b, 0) * 100).toFixed(1)}% · Ledoit-Wolf δ = {(hrpAnalysis.shrinkageIntensityDelta * 100).toFixed(1)}% · Min λ = {hrpAnalysis.minEigenvalue.toExponential(1)}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 font-mono text-[11px] tabular-nums">
+              {displayStrategies.map((strat) => {
+                const wPct = (hrpAnalysis.weightsByAsset[strat.name] ?? 0) * 100;
+                return (
+                  <div
+                    key={strat.id}
+                    className="bg-[#060911] border border-slate-800/80 rounded-lg px-2.5 py-2 flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-slate-300 truncate" title={strat.name}>
+                        {strat.name.replace('Hermes-', '')}
+                      </span>
+                      <span className="text-emerald-400 font-bold shrink-0">{wPct.toFixed(1)}%</span>
+                    </div>
+                    <div className="h-1 w-full bg-slate-900 rounded-xs overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500/80"
+                        style={{ width: `${Math.min(100, Math.max(2, wPct * 2.2))}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

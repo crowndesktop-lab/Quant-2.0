@@ -1,36 +1,417 @@
 import express from 'express';
-import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import url from 'url';
-import http from 'http';
 import https from 'https';
-import { SocksProxyAgent } from 'socks-proxy-agent';
+import { z } from 'zod';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { TradingSignal, TradingStrategy, PerformanceMetric, AdaptiveThreshold, ModelVersion, TradeInsight, EngineState, MarketSessionInfo, MarketSessionType, OmniTimeframeBreakdownEntry, AiEngineStatus, AssetMicrostructure } from './src/types.ts';
+import {
+  assertHttpServerStartupAllowed,
+  assertMutationAllowed,
+  buildSecurityPostureReport,
+  getActiveStage3SecurityControls,
+  isStage4AMutationSuspensionActive,
+  Stage4AGuardError
+} from './src/engine/runtimeGuard.ts';
+import {
+  BinanceLiveKlineInterval,
+  BinanceSpotLiveReadOnlyAdapter,
+  resolveBinanceMarketFeedMode
+} from './src/engine/binanceLiveAdapter.ts';
+import { BinanceSpotTestnetReadOnlyAdapter } from './src/engine/binanceTestnetAdapter.ts';
+import { BybitV5ReadOnlyAdapter } from './src/engine/bybitLiveAdapter.ts';
+import {
+  computeDeflatedSharpeRatio,
+  computeLedoitWolfShrinkage,
+  computeLoAutocorrelationAdjustedSharpe
+} from './src/engine/quantAnalytics.ts';
+import { parseServerEnv } from './src/server/env.ts';
+import { HermesSqliteStore } from './src/server/sqliteStore.ts';
+import { detectMarketSessionDynamic } from './src/server/marketSession.ts';
+import { ServerLifecycleManager } from './src/server/lifecycle.ts';
+import { createEvolutionLabRouter } from './src/server/evolutionLabRoutes.ts';
+import {
+  HermesAuthService,
+  createApiRateLimiter,
+  createSecurityHeadersMiddleware,
+  createStrictCorsMiddleware,
+  createStrictMutationRateLimiter,
+  isPrivateOrReservedIp,
+  isValidElevenLabsVoiceId,
+  redactSecrets,
+  validateBody,
+  validateOutboundMarketUrl,
+  withNamedLock
+} from './src/server/security.ts';
+import {
+  DEFAULT_V4_STARTING_EQUITY_MICRO,
+  EntryCostSnapshot,
+  QuantDatabase,
+  V4_PAPER_ACCOUNT_ID,
+  toMicroUnits,
+} from './server/db/database.ts';
+import { QuiescenceError, WriteQuiescenceGate } from './server/db/quiescenceBackup.ts';
+import { computeHrpAllocation, computeHrpPortfolioRisk } from './server/quant/portfolio.ts';
+import { computeCausalSignalSeries, synchronizeMultiSymbolClosedBars } from './server/quant/signalEngine.ts';
+import {
+  HermesGenomeV2,
+  upgradeLegacyParamsToGenomeV2,
+  validateGenomeV2,
+} from './server/quant/genomeV2.ts';
+import {
+  GenomeExecutionCostSchedule,
+  computeConservativeSlippageBps,
+  evaluateGenomeV2LiveSignal,
+  getTimeframeMs,
+} from './server/quant/genomeEvaluator.ts';
+import { evaluateHermesSentinel } from './server/quant/hermesSentinel.ts';
+import {
+  compilePineScriptToGenomeV2,
+  exportGenomeV2ToPineScript,
+  patchPineSourceInputs,
+} from './server/quant/pineAstCompiler.ts';
+import {
+  CalibratorModel,
+  applyCalibrator,
+  fitSafeCalibrator,
+} from './server/quant/calibration.ts';
+import { QuantWorkerPool } from './server/workers/quantPool.ts';
+import {
+  TRACKED_QUANT_SYMBOLS,
+  createQuantEdgeRouter,
+  syncTrackedSymbolsOhlcv,
+} from './server/routes/quantEdgeRoutes.ts';
+
+const serverEnv = parseServerEnv();
+const binanceLiveAdapter = new BinanceSpotLiveReadOnlyAdapter({ timeoutMs: 2800 });
+const binanceTestnetAdapter = new BinanceSpotTestnetReadOnlyAdapter({ timeoutMs: 2800 });
+const bybitLiveAdapter = new BybitV5ReadOnlyAdapter({
+  timeoutMs: 3200,
+  apiKey: serverEnv.BYBIT_API_KEY,
+  apiSecret: serverEnv.BYBIT_API_SECRET,
+});
+
+// Tier 3C Single-Handle SQLite Ownership + Shared WriteQuiescenceGate (AT-17, AT-18)
+const writeQuiescenceGate = new WriteQuiescenceGate();
+const sqliteStore = new HermesSqliteStore({
+  dbPath: process.env.NODE_ENV === 'test' ? ':memory:' : serverEnv.HERMES_SQLITE_PATH,
+  checkpointIntervalMs: process.env.NODE_ENV === 'test' ? 0 : 5 * 60_000,
+  quiescenceGate: writeQuiescenceGate,
+});
+const quantDb = new QuantDatabase({
+  dbPath: process.env.NODE_ENV === 'test' ? ':memory:' : serverEnv.HERMES_SQLITE_PATH,
+  sharedDb: sqliteStore.getDatabaseHandle(),
+  quiescenceGate: writeQuiescenceGate,
+  // sqliteStore manages the 5-minute WAL TRUNCATE checkpoint on the single shared SQLite handle
+  checkpointIntervalMs: 0,
+});
+if (process.env.NODE_ENV !== 'test') {
+  quantDb.migrateLegacyJsonIfEmpty(path.join(process.cwd(), 'db_state.json'));
+}
+const quantWorkerPool = new QuantWorkerPool({
+  defaultTimeoutMs: 30_000,
+});
+const authService = new HermesAuthService({
+  store: sqliteStore,
+  envToken: serverEnv.HERMES_API_TOKEN,
+  sessionSecret: serverEnv.HERMES_SESSION_SECRET,
+  requireAuthForReads: serverEnv.HERMES_REQUIRE_AUTH_FOR_READS,
+});
+const unifiedBackupService = quantDb.createUnifiedBackupService({
+  getForbiddenSecretBuffers: () => authService.getForbiddenBackupSecretBuffers(),
+});
+
+function resolveActiveVerifiedCostForSymbol(symbol: string, nowUtcMs: number) {
+  const candidates: Array<{ exchange: 'BINANCE' | 'BYBIT'; marketType: 'SPOT' | 'PERP' }> = [
+    { exchange: 'BINANCE', marketType: 'SPOT' },
+    { exchange: 'BYBIT', marketType: 'SPOT' },
+    { exchange: 'BYBIT', marketType: 'PERP' },
+    { exchange: 'BINANCE', marketType: 'PERP' },
+  ];
+  let primaryFailure = quantDb.resolveVerifiedCostSchedule({
+    symbol,
+    exchange: 'BINANCE',
+    marketType: 'SPOT',
+    nowUtcMs,
+    requireLiveBookCalibration: true,
+  });
+  if (primaryFailure.valid) return primaryFailure;
+  for (const c of candidates.slice(1)) {
+    const check = quantDb.resolveVerifiedCostSchedule({
+      symbol,
+      exchange: c.exchange,
+      marketType: c.marketType,
+      nowUtcMs,
+      requireLiveBookCalibration: true,
+    });
+    if (check.valid) return check;
+  }
+  return primaryFailure;
+}
+
+function toGenomeCostScheduleFromVerified(
+  check: ReturnType<typeof resolveActiveVerifiedCostForSymbol>
+): GenomeExecutionCostSchedule | undefined {
+  if (!check.valid || !check.snapshot) return undefined;
+  return {
+    makerFeeBpsPerSide: check.snapshot.makerFeeBps,
+    takerFeeBpsPerSide: check.snapshot.takerFeeBps,
+    spreadBps: check.snapshot.quotedSpreadBps,
+    slippageBpsPerSide: computeConservativeSlippageBps(
+      check.snapshot.quotedSpreadBps,
+      check.snapshot.advUsd,
+      10_000
+    ),
+    fundingRateBps8h: check.snapshot.fundingRateBps8h,
+    costScheduleVerified: true,
+  };
+}
+
+function computeLiveHrpRiskMultiplier(
+  symbol: string,
+  requestedTimeframe: BinanceLiveKlineInterval = '15m'
+): {
+  multiplier: number;
+  hrpWeight: number | null;
+  applied: boolean;
+  commonObservations: number;
+  mode: string;
+  reasonCode: string;
+  entryAllowed: boolean;
+} {
+  try {
+    const normalized = symbol.trim().toUpperCase();
+    const nowUtcMs = Date.now();
+    const timeframe: BinanceLiveKlineInterval = requestedTimeframe;
+    const timeframeMs = getTimeframeMs(timeframe);
+    const periodsPerYear = Math.max(1, Math.round((365 * 24 * 3_600_000) / timeframeMs));
+    const barsBySymbol: Record<string, ReturnType<typeof quantDb.getOhlcvBars>> = {};
+
+    for (const sym of TRACKED_QUANT_SYMBOLS) {
+      const bars = quantDb.getOhlcvBars(sym, timeframe, 220);
+      if (bars.length > 0) {
+        barsBySymbol[sym] = bars;
+      }
+    }
+
+    const sync = synchronizeMultiSymbolClosedBars({
+      barsBySymbol,
+      barIntervalMs: timeframeMs,
+      nowUtcMs,
+    });
+
+    const risk = computeHrpPortfolioRisk({
+      returnsBySymbol: sync.returnsBySymbol,
+      lastClosedBarCloseTsBySymbol: sync.lastClosedBarCloseTsBySymbol,
+      nowUtcMs,
+      barIntervalMs: timeframeMs,
+      minActiveObservations: timeframe === '1h' ? 120 : 60,
+      periodsPerYear,
+      warmupFallbackOption: 'A',
+    });
+
+    const decision = risk.decisionsBySymbol[normalized];
+    if (!decision) {
+      return {
+        multiplier: 0,
+        hrpWeight: null,
+        applied: false,
+        commonObservations: risk.commonObservations,
+        mode: risk.status,
+        reasonCode: risk.reasonCode,
+        entryAllowed: false,
+      };
+    }
+
+    return {
+      multiplier: decision.effectiveMultiplier,
+      hrpWeight: decision.weight,
+      applied: risk.status === 'ACTIVE',
+      commonObservations: risk.commonObservations,
+      mode: risk.status,
+      reasonCode: decision.symbolStatus,
+      entryAllowed: decision.entryAllowed,
+    };
+  } catch {
+    return {
+      multiplier: 0,
+      hrpWeight: null,
+      applied: false,
+      commonObservations: 0,
+      mode: 'DEGENERATE_FAIL_CLOSED',
+      reasonCode: 'HRP_COMPUTATION_ERROR_FAIL_CLOSED',
+      entryAllowed: false,
+    };
+  }
+}
+
+if (process.env.NODE_ENV !== 'test') {
+  const runBgOhlcvSync = () => {
+    void Promise.allSettled([
+      syncTrackedSymbolsOhlcv({
+        quantDb,
+        binanceLiveAdapter,
+        timeframe: '15m',
+        limit: 300,
+      }),
+      syncTrackedSymbolsOhlcv({
+        quantDb,
+        binanceLiveAdapter,
+        timeframe: '1h',
+        limit: 400,
+      }),
+    ]).catch(() => {
+      // Non-fatal background multi-TF market cache sync
+    });
+  };
+  const bootSyncTimer = setTimeout(runBgOhlcvSync, 8_000);
+  bootSyncTimer.unref();
+  const periodicSyncTimer = setInterval(runBgOhlcvSync, 15 * 60_000);
+  periodicSyncTimer.unref();
+}
+const strictMutationRateLimiter = createStrictMutationRateLimiter();
+const lifecycleManager = new ServerLifecycleManager({
+  drainDelayMs: process.env.NODE_ENV === 'test' ? 0 : 1000,
+  hardExitTimeoutMs: 10_000,
+  checkReady: () => {
+    const dbHealth = sqliteStore.getHealthSnapshot();
+    const quantDbHealth = quantDb.getStats();
+    return {
+      ok: dbHealth.ok && quantDbHealth.ok,
+      details: {
+        sqlite: dbHealth,
+        quantDb: quantDbHealth,
+        workerPool: quantWorkerPool.getPoolMetrics(),
+      },
+    };
+  },
+  onShutdown: async () => {
+    await quantWorkerPool.shutdown();
+    quantDb.close();
+    sqliteStore.close();
+  },
+});
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = serverEnv.PORT;
 
-app.use(cors());
-app.use(express.json());
+app.set('trust proxy', 1);
+app.use(createSecurityHeadersMiddleware());
+app.use(createStrictCorsMiddleware(serverEnv.HERMES_ALLOWED_ORIGINS));
+app.use(express.json({ limit: '512kb' }));
 
-// Safe external JSON fetcher with AbortController timeout so slow upstreams never stall the engine
-async function safeExternalFetchJson<T = any>(targetUrl: string, timeoutMs: number = 3500): Promise<T> {
+// Return explicit HTTP 413 on oversized JSON payloads
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'Request body exceeds the 512KB limit.',
+    });
+  }
+  return next(err);
+});
+
+// Operational resilience health probes (/healthz/live and /healthz/ready)
+lifecycleManager.mountHealthRoutes(app);
+
+// Global API rate limiter
+app.use('/api', createApiRateLimiter());
+
+// Stage 3 Authentication status, one-time first-run claim (12-char min aligned with security.ts), and login endpoints
+const claimPasscodeSchema = z.object({
+  passcode: z.string().min(12).max(256),
+}).strict();
+
+const authPasscodeSchema = z.object({
+  passcode: z.string().min(8).max(256),
+}).strict();
+
+app.get('/api/auth/status', (_req, res) => {
+  res.json({
+    success: true,
+    ...authService.getAuthStatus(),
+  });
+});
+
+app.post('/api/auth/claim', strictMutationRateLimiter, validateBody(claimPasscodeSchema), (req, res) => {
+  try {
+    const session = authService.claimFirstRunAdmin(req.body.passcode);
+    return res.status(201).json({ success: true, ...session });
+  } catch (err: any) {
+    const status = err?.code === 'WEAK_PASSCODE' ? 400 : 409;
+    return res.status(status).json({
+      success: false,
+      code: err?.code ?? 'CLAIM_FAILED',
+      error: err?.message ?? 'Unable to claim admin credential.',
+    });
+  }
+});
+
+app.post('/api/auth/login', strictMutationRateLimiter, validateBody(authPasscodeSchema), (req, res) => {
+  const session = authService.loginWithPasscode(req.body.passcode);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      code: 'INVALID_CREDENTIALS',
+      error: 'Invalid passcode.',
+    });
+  }
+  return res.json({ success: true, ...session });
+});
+
+// Enforce server-side Bearer authentication on all mutating /api/* routes (and GET reads when HERMES_REQUIRE_AUTH_FOR_READS=true)
+app.use('/api', (req, res, next) => {
+  if (req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return next();
+  }
+  if (req.path === '/auth/status' || req.path === '/auth/claim' || req.path === '/auth/login') {
+    return next();
+  }
+  // Allow pure stateless read-only Pine AST preview/export endpoints when read auth is disabled
+  if (
+    req.method === 'POST' &&
+    !authService.isReadAuthRequired() &&
+    (req.path === '/lab/pine/compile' || req.path === '/lab/pine/export')
+  ) {
+    return next();
+  }
+  if (req.method === 'GET' && !authService.isReadAuthRequired()) {
+    return next();
+  }
+  return authService.requireAuthMiddleware()(req, res, next);
+});
+
+// SSRF-hardened external JSON fetcher (HTTPS allowlist + private/metadata IP block + redirect:error)
+async function safeExternalFetchJson<T = any>(
+  targetUrl: string,
+  timeoutMs: number = 3500,
+  extraHeaders?: Record<string, string>
+): Promise<T> {
+  const validated = validateOutboundMarketUrl(targetUrl);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(targetUrl, {
+    const res = await fetch(validated.toString(), {
+      method: 'GET',
+      redirect: 'error',
       signal: controller.signal,
       headers: {
         'Accept': 'application/json',
-        'User-Agent': 'hermes-quant-engine/2.0'
+        'User-Agent': 'hermes-quant-engine/2.0',
+        ...(extraHeaders || {})
       }
     });
     const rawText = await res.text();
     const trimmed = rawText.trimStart().toLowerCase();
     if (!res.ok || trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
-      throw new Error(`External API returned non-JSON HTTP ${res.status} for ${targetUrl}`);
+      throw new Error(
+        redactSecrets(
+          `External API returned non-JSON HTTP ${res.status} for ${validated.hostname}${validated.pathname}`,
+          [serverEnv.FREECRYPTOAPI_KEY]
+        )
+      );
     }
     return JSON.parse(rawText) as T;
   } finally {
@@ -40,12 +421,28 @@ async function safeExternalFetchJson<T = any>(targetUrl: string, timeoutMs: numb
 
 function mapTimeframeToKuCoin(timeframe: string): { kucoinInterval: string; durationMs: number } {
   const tf = (timeframe || "15 min").toLowerCase().trim();
+  if (tf === "1 min" || tf === "1m") return { kucoinInterval: "1min", durationMs: 60_000 };
+  if (tf === "5 min" || tf === "5m") return { kucoinInterval: "5min", durationMs: 300_000 };
   if (tf === "15 min" || tf === "15m") return { kucoinInterval: "15min", durationMs: 900_000 };
   if (tf === "30 min" || tf === "30m") return { kucoinInterval: "30min", durationMs: 1_800_000 };
   if (tf === "60 min" || tf === "1 hour" || tf === "1h") return { kucoinInterval: "1hour", durationMs: 3_600_000 };
   if (tf === "120 min" || tf === "2 hour" || tf === "2h") return { kucoinInterval: "2hour", durationMs: 7_200_000 };
   if (tf === "240 min" || tf === "4 hour" || tf === "4h") return { kucoinInterval: "4hour", durationMs: 14_400_000 };
+  if (tf === "1 day" || tf === "1d") return { kucoinInterval: "1day", durationMs: 86_400_000 };
   return { kucoinInterval: "15min", durationMs: 900_000 };
+}
+
+function mapTimeframeToBinance(timeframe: string): { binanceInterval: BinanceLiveKlineInterval; durationMs: number } {
+  const tf = (timeframe || "15 min").toLowerCase().trim();
+  if (tf === "1 min" || tf === "1m") return { binanceInterval: "1m", durationMs: 60_000 };
+  if (tf === "5 min" || tf === "5m") return { binanceInterval: "5m", durationMs: 300_000 };
+  if (tf === "15 min" || tf === "15m") return { binanceInterval: "15m", durationMs: 900_000 };
+  if (tf === "30 min" || tf === "30m") return { binanceInterval: "30m", durationMs: 1_800_000 };
+  if (tf === "60 min" || tf === "1 hour" || tf === "1h") return { binanceInterval: "1h", durationMs: 3_600_000 };
+  if (tf === "120 min" || tf === "2 hour" || tf === "2h") return { binanceInterval: "2h", durationMs: 7_200_000 };
+  if (tf === "240 min" || tf === "4 hour" || tf === "4h") return { binanceInterval: "4h", durationMs: 14_400_000 };
+  if (tf === "1 day" || tf === "1d") return { binanceInterval: "1d", durationMs: 86_400_000 };
+  return { binanceInterval: "15m", durationMs: 900_000 };
 }
 
 function computeWilderRsiSeries(closes: number[], period: number = 14): number[] {
@@ -89,41 +486,154 @@ function computeEmaSeries(closes: number[], period: number): number[] {
 
 interface LiveTickerItem {
   symbol: string;
-  price: number;
-  bid: number;
-  ask: number;
+  price: number | null;
+  bid: number | null;
+  ask: number | null;
   change24h: number;
-  high: number;
-  low: number;
+  high: number | null;
+  low: number | null;
   vol24h: number;
   type: 'crypto';
   source: string;
-  exchange_time_ms: number;
-  age_ms: number;
+  exchange_time_ms: number | null;
+  age_ms: number | null;
+  unavailable?: boolean;
 }
 
 interface LiveMarketSnapshot {
   prices: LiveTickerItem[];
   fetched_at_ms: number;
-  exchange_time_ms: number;
-  age_ms: number;
+  exchange_time_ms: number | null;
+  age_ms: number | null;
   fetch_latency_ms: number;
   source: string;
   is_live: boolean;
 }
 
 const LIVE_TICKER_PAIRS = [
-  { symbol: 'BTC/USDT', kucoin: 'BTC-USDT', coinbase: 'BTC-USD', fallbackPrice: 68300.0 },
-  { symbol: 'ETH/USDT', kucoin: 'ETH-USDT', coinbase: 'ETH-USD', fallbackPrice: 2060.0 },
-  { symbol: 'SOL/USDT', kucoin: 'SOL-USDT', coinbase: 'SOL-USD', fallbackPrice: 85.0 }
+  { symbol: 'BTC/USDT', base: 'BTC', binance: 'BTCUSDT', kucoin: 'BTC-USDT', coinbase: 'BTC-USD' },
+  { symbol: 'ETH/USDT', base: 'ETH', binance: 'ETHUSDT', kucoin: 'ETH-USDT', coinbase: 'ETH-USD' },
+  { symbol: 'SOL/USDT', base: 'SOL', binance: 'SOLUSDT', kucoin: 'SOL-USDT', coinbase: 'SOL-USD' }
 ] as const;
 
 let liveMarketCache: LiveMarketSnapshot | null = null;
 let inflightMarketSnapshot: Promise<LiveMarketSnapshot> | null = null;
 const klinesCache = new Map<string, { fetchedAtMs: number; payload: any }>();
 
+async function fetchFreeCryptoApiBatchQuotes(): Promise<Map<string, LiveTickerItem>> {
+  const results = new Map<string, LiveTickerItem>();
+  const apiKey = serverEnv.FREECRYPTOAPI_KEY;
+  if (!apiKey) return results;
+
+  try {
+    const querySymbols = LIVE_TICKER_PAIRS.map((p) => p.base).join('+');
+    const payload = await safeExternalFetchJson<any>(
+      `https://api.freecryptoapi.com/v1/getData?symbol=${querySymbols}`,
+      3000,
+      { Authorization: `Bearer ${apiKey}` }
+    );
+
+    const rawEntries: any[] = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.symbols)
+      ? payload.symbols
+      : Array.isArray(payload?.data)
+      ? payload.data
+      : payload && typeof payload === 'object' && (payload.symbol || payload.last || payload.price)
+      ? [payload]
+      : [];
+
+    const nowMs = Date.now();
+    for (const item of rawEntries) {
+      if (!item || typeof item !== 'object') continue;
+      const rawSym = String(item.symbol || '').trim().toUpperCase();
+      const matchedPair = LIVE_TICKER_PAIRS.find(
+        (p) => p.base === rawSym || p.binance === rawSym || p.symbol === rawSym
+      );
+      if (!matchedPair) continue;
+
+      const rawPrice = Number(item.last ?? item.price);
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) continue;
+
+      const high = Number(item.highest ?? item.high);
+      const low = Number(item.lowest ?? item.low);
+      const change24h = Number(item.daily_change_percentage ?? item.change_24h ?? 0);
+      const vol24h = Number(item.volume ?? item.vol24h ?? 0);
+      const parsedDate = item.date ? Date.parse(String(item.date)) : NaN;
+      const exchangeTs = Number.isFinite(parsedDate) && parsedDate > 0 ? parsedDate : nowMs;
+      const priceFixed = parseFloat(rawPrice.toFixed(2));
+
+      results.set(matchedPair.symbol, {
+        symbol: matchedPair.symbol,
+        price: priceFixed,
+        bid: priceFixed,
+        ask: priceFixed,
+        change24h: Number.isFinite(change24h) ? parseFloat(change24h.toFixed(2)) : 0,
+        high: Number.isFinite(high) && high > 0 ? parseFloat(high.toFixed(2)) : priceFixed,
+        low: Number.isFinite(low) && low > 0 ? parseFloat(low.toFixed(2)) : priceFixed,
+        vol24h: Number.isFinite(vol24h) && vol24h >= 0 ? Math.round(vol24h) : 0,
+        type: 'crypto',
+        source: 'FreeCryptoAPI',
+        exchange_time_ms: exchangeTs,
+        age_ms: Math.max(0, nowMs - exchangeTs),
+      });
+    }
+  } catch {
+    // Fall through cleanly to Binance / KuCoin / Coinbase public feeds
+  }
+
+  return results;
+}
+
 async function fetchSinglePairLiveTicker(pair: typeof LIVE_TICKER_PAIRS[number]): Promise<LiveTickerItem | null> {
-  // Primary: Ultra-lightweight KuCoin 24h Stats (~376 bytes vs 462KB allTickers)
+  const binanceMode = resolveBinanceMarketFeedMode();
+
+  // Primary: Read-only Binance Spot public market data (api.binance.com in 'live' mode, or testnet.binance.vision in 'testnet' mode)
+  if (binanceMode === 'testnet') {
+    try {
+      const bt = await binanceTestnetAdapter.getBookTicker(pair.symbol);
+      const nowMs = Date.now();
+      const prevCached = liveMarketCache?.prices.find(p => p.symbol === pair.symbol);
+      return {
+        symbol: pair.symbol,
+        price: parseFloat(bt.midPrice.toFixed(2)),
+        bid: parseFloat(bt.bidPrice.toFixed(2)),
+        ask: parseFloat(bt.askPrice.toFixed(2)),
+        change24h: prevCached?.change24h ?? 0,
+        high: prevCached?.high ?? parseFloat(bt.askPrice.toFixed(2)),
+        low: prevCached?.low ?? parseFloat(bt.bidPrice.toFixed(2)),
+        vol24h: prevCached?.vol24h ?? 0,
+        type: 'crypto',
+        source: 'Binance Spot Testnet',
+        exchange_time_ms: nowMs,
+        age_ms: 0
+      };
+    } catch {
+      // Fall through to real Spot exchanges below
+    }
+  } else {
+    try {
+      const bn = await binanceLiveAdapter.getTicker24hr(pair.symbol);
+      return {
+        symbol: pair.symbol,
+        price: parseFloat(bn.lastPrice.toFixed(2)),
+        bid: parseFloat(bn.bidPrice.toFixed(2)),
+        ask: parseFloat(bn.askPrice.toFixed(2)),
+        change24h: parseFloat(bn.priceChangePercent.toFixed(2)),
+        high: parseFloat(bn.highPrice.toFixed(2)),
+        low: parseFloat(bn.lowPrice.toFixed(2)),
+        vol24h: Math.round(bn.quoteVolume),
+        type: 'crypto',
+        source: 'Binance Spot',
+        exchange_time_ms: bn.closeTimeMs,
+        age_ms: Math.max(0, Date.now() - bn.closeTimeMs)
+      };
+    } catch {
+      // Fall through to KuCoin Spot backup
+    }
+  }
+
+  // Secondary: Ultra-lightweight KuCoin 24h Stats (~376 bytes vs 462KB allTickers)
   try {
     const kc = await safeExternalFetchJson<any>(
       `https://api.kucoin.com/api/v1/market/stats?symbol=${pair.kucoin}`,
@@ -158,7 +668,7 @@ async function fetchSinglePairLiveTicker(pair: typeof LIVE_TICKER_PAIRS[number])
     // Fall through to Coinbase Spot backup
   }
 
-  // Secondary: Coinbase Exchange Spot Ticker (~187 bytes)
+  // Tertiary: Coinbase Exchange Spot Ticker (~187 bytes)
   try {
     const cb = await safeExternalFetchJson<any>(
       `https://api.exchange.coinbase.com/products/${pair.coinbase}/ticker`,
@@ -186,7 +696,7 @@ async function fetchSinglePairLiveTicker(pair: typeof LIVE_TICKER_PAIRS[number])
       };
     }
   } catch {
-    // Return null to let snapshot fallback handle cache
+    // Return null so snapshot marks QUOTE_UNAVAILABLE (never hardcoded prices)
   }
   return null;
 }
@@ -196,10 +706,10 @@ async function fetchLiveCryptoMarketSnapshot(forceRefresh: boolean = false): Pro
   if (!forceRefresh && liveMarketCache && (now - liveMarketCache.fetched_at_ms) < 750) {
     return {
       ...liveMarketCache,
-      age_ms: Math.max(0, now - liveMarketCache.exchange_time_ms),
+      age_ms: liveMarketCache.exchange_time_ms !== null ? Math.max(0, now - liveMarketCache.exchange_time_ms) : null,
       prices: liveMarketCache.prices.map(p => ({
         ...p,
-        age_ms: Math.max(0, now - p.exchange_time_ms)
+        age_ms: p.exchange_time_ms !== null ? Math.max(0, now - p.exchange_time_ms) : null
       }))
     };
   }
@@ -211,7 +721,13 @@ async function fetchLiveCryptoMarketSnapshot(forceRefresh: boolean = false): Pro
   inflightMarketSnapshot = (async () => {
     const t0 = Date.now();
     try {
-      const settled = await Promise.all(LIVE_TICKER_PAIRS.map(pair => fetchSinglePairLiveTicker(pair)));
+      const freeCryptoMap = await fetchFreeCryptoApiBatchQuotes();
+      const settled = await Promise.all(
+        LIVE_TICKER_PAIRS.map((pair) => {
+          const fcQuote = freeCryptoMap.get(pair.symbol);
+          return fcQuote ? Promise.resolve(fcQuote) : fetchSinglePairLiveTicker(pair);
+        })
+      );
       const finishMs = Date.now();
       const fetchLatencyMs = Math.max(1, finishMs - t0);
 
@@ -222,39 +738,44 @@ async function fetchLiveCryptoMarketSnapshot(forceRefresh: boolean = false): Pro
           liveHits++;
           return fresh;
         }
-        const cached = liveMarketCache?.prices.find(p => p.symbol === pair.symbol);
-        if (cached) {
+        const cached = liveMarketCache?.prices.find(p => p.symbol === pair.symbol && p.price !== null);
+        if (cached && cached.exchange_time_ms !== null) {
           return {
             ...cached,
             source: 'Cached Live',
             age_ms: Math.max(0, finishMs - cached.exchange_time_ms)
           };
         }
+        // Gap 1 Fix: Never fabricate hardcoded BTC/ETH/SOL reference prices or fake age_ms: 0
         return {
           symbol: pair.symbol,
-          price: pair.fallbackPrice,
-          bid: pair.fallbackPrice,
-          ask: pair.fallbackPrice,
+          price: null,
+          bid: null,
+          ask: null,
           change24h: 0,
-          high: pair.fallbackPrice,
-          low: pair.fallbackPrice,
+          high: null,
+          low: null,
           vol24h: 0,
           type: 'crypto',
-          source: 'Reference Fallback',
-          exchange_time_ms: finishMs,
-          age_ms: 0
+          source: 'QUOTE_UNAVAILABLE',
+          exchange_time_ms: null,
+          age_ms: null,
+          unavailable: true
         };
       });
 
-      const newestExchangeTs = Math.max(...prices.map(p => p.exchange_time_ms));
+      const validExchangeTs = prices
+        .map(p => p.exchange_time_ms)
+        .filter((ts): ts is number => typeof ts === 'number' && ts > 0);
+      const newestExchangeTs = validExchangeTs.length > 0 ? Math.max(...validExchangeTs) : null;
       const sourcesUsed = [...new Set(prices.filter(p => p.source.includes('Spot')).map(p => p.source))];
       const snapshot: LiveMarketSnapshot = {
         prices,
         fetched_at_ms: finishMs,
         exchange_time_ms: newestExchangeTs,
-        age_ms: Math.max(0, finishMs - newestExchangeTs),
+        age_ms: newestExchangeTs !== null ? Math.max(0, finishMs - newestExchangeTs) : null,
         fetch_latency_ms: fetchLatencyMs,
-        source: sourcesUsed.length > 0 ? sourcesUsed.join(' + ') : (liveMarketCache ? 'Cached Live' : 'Offline Reference'),
+        source: sourcesUsed.length > 0 ? sourcesUsed.join(' + ') : (validExchangeTs.length > 0 ? 'Cached Live' : 'QUOTE_UNAVAILABLE'),
         is_live: liveHits > 0
       };
 
@@ -317,118 +838,12 @@ function computeMaxDrawdownPct(completedSignals: TradingSignal[]): number {
 // Path to persist JSON database state
 const DB_FILE = path.join(process.cwd(), 'db_state.json');
 
-// --- STEP 1: MARKET SESSION DETECTION & AUTOMATIC ENGINE ACTIVATION ENGINE ---
+// --- STEP 1: DYNAMIC IANA TIMEZONE & HOLIDAY MARKET SESSION ENGINE ---
 function detectMarketSession(now: Date = new Date()): MarketSessionInfo {
-  const utcDay = now.getUTCDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
-  const utcHour = now.getUTCHours();
-  const utcMinute = now.getUTCMinutes();
-  const timeDecimal = utcHour + utcMinute / 60;
-
-  // Is weekend? (Saturday or Sunday before 22:00 UTC)
-  const isWeekend = (utcDay === 6) || (utcDay === 0 && timeDecimal < 22.0);
-
-  let sessionType: MarketSessionType;
-  let engineName: string;
-  let volatilityMode: string;
-  let focus: string;
-  let targetAssets: string[];
-  let recommendedTf: string;
-  let minWinProb: number;
-  let positionScale: string;
-
-  if (isWeekend) {
-    sessionType = 'Low Liquidity / Holiday Session';
-    engineName = 'Hermes Off-Hours Preservation & Micro-Scalp Engine';
-    volatilityMode = 'Low / Consolidated Volatility';
-    focus = 'Capital Preservation, Off-Hours Spread Monitoring & Micro-Scalp Guardrails';
-    targetAssets = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
-    recommendedTf = '15 min';
-    minWinProb = 0.85;
-    positionScale = '0.5x Scaled Down';
-  } else if (timeDecimal >= 22.0 || timeDecimal < 7.0) {
-    // 22:00 UTC to 07:00 UTC: Asian (Tokyo)
-    sessionType = 'Asian (Tokyo)';
-    engineName = 'Hermes Tokyo Range Reversion & Mean Reversion Engine';
-    volatilityMode = 'Low-Medium Range-Bound Volatility';
-    focus = 'Mean Reversion, Support/Resistance Boundary Absorption & Dynamic Bollinger Pinball';
-    targetAssets = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
-    recommendedTf = '15 min';
-    minWinProb = 0.86;
-    positionScale = '1.0x Standard';
-  } else if (timeDecimal >= 7.0 && timeDecimal < 9.0) {
-    // 07:00 UTC to 09:00 UTC: London Open
-    sessionType = 'London Open';
-    engineName = 'Hermes London Opening Range Momentum Engine';
-    volatilityMode = 'High Opening Volatility & European Liquidity Surge';
-    focus = 'European Opening Range Breakouts (ORB), Fast EMA Alignment & Volume Surge Absorption';
-    targetAssets = ['ETH/USDT', 'BTC/USDT', 'SOL/USDT'];
-    recommendedTf = '15 min';
-    minWinProb = 0.88;
-    positionScale = '1.0x Standard';
-  } else if (timeDecimal >= 9.0 && timeDecimal < 12.0) {
-    // 09:00 UTC to 12:00 UTC: London Main Session
-    sessionType = 'London Main Session';
-    engineName = 'Hermes European Trend Continuation & Momentum Engine';
-    volatilityMode = 'Sustained European Trend Volatility';
-    focus = 'Institutional Trend Continuation, XGBoost Neural Momentum & Pullback Re-entries';
-    targetAssets = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
-    recommendedTf = '30 min';
-    minWinProb = 0.88;
-    positionScale = '1.2x Enhanced';
-  } else if (timeDecimal >= 12.0 && timeDecimal < 13.0) {
-    // 12:00 UTC to 13:00 UTC: New York Open
-    sessionType = 'New York Open';
-    engineName = 'Hermes Wall Street Liquidity Injection Engine';
-    volatilityMode = 'High Wall Street Opening Spikes';
-    focus = 'Wall Street Opening Volatility, Macro Data Injections & Fast Multi-Asset Confluence';
-    targetAssets = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
-    recommendedTf = '30 min';
-    minWinProb = 0.88;
-    positionScale = '1.0x Standard';
-  } else if (timeDecimal >= 13.0 && timeDecimal < 16.0) {
-    // 13:00 UTC to 16:00 UTC: London–New York Overlap
-    sessionType = 'London–New York Overlap';
-    engineName = 'Hermes High-Volume Overlap Confluence Engine';
-    volatilityMode = 'Peak Global Liquidity & Institutional Volume';
-    focus = 'Peak Global Volume Execution, 92%+ Confluence Filter, Deep Wick Absorption & Zero Near-Miss Risk';
-    targetAssets = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
-    recommendedTf = '30 min';
-    minWinProb = 0.90;
-    positionScale = '1.25x Maximum Conviction';
-  } else if (timeDecimal >= 16.0 && timeDecimal < 21.0) {
-    // 16:00 UTC to 21:00 UTC: New York Close
-    sessionType = 'New York Close';
-    engineName = 'Hermes NY Closing Range Unwind Engine';
-    volatilityMode = 'Moderate Tapering Volatility';
-    focus = 'End-of-Day Position Unwinding, Mean Reversal Scalps & Volume Exhaustion Fades';
-    targetAssets = ['SOL/USDT', 'BTC/USDT', 'ETH/USDT'];
-    recommendedTf = '1 hour';
-    minWinProb = 0.86;
-    positionScale = '0.9x Conservative';
-  } else {
-    // 21:00 UTC to 22:00 UTC: Low Liquidity Transition
-    sessionType = 'Low Liquidity / Holiday Session';
-    engineName = 'Hermes Off-Hours Preservation & Micro-Scalp Engine';
-    volatilityMode = 'Low / Spread Transition Volatility';
-    focus = 'Capital Preservation, Off-Hours Spread Monitoring & Micro-Scalp Guardrails';
-    targetAssets = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
-    recommendedTf = '15 min';
-    minWinProb = 0.85;
-    positionScale = '0.5x Scaled Down';
-  }
-
+  const dynamicSession = detectMarketSessionDynamic(now);
   return {
-    session_type: sessionType,
-    engine_name: engineName,
-    status: 'ACTIVE',
-    utc_hour: Math.floor(timeDecimal),
-    volatility_mode: volatilityMode,
-    focus,
-    target_assets: targetAssets,
-    recommended_timeframe: recommendedTf,
-    min_win_probability: minWinProb,
-    position_scale: positionScale,
-    last_updated: now.toLocaleTimeString()
+    ...dynamicSession,
+    last_updated: now.toLocaleTimeString(),
   };
 }
 
@@ -857,7 +1272,7 @@ function getInitialState() {
       risk_level: "Moderate",
       last_updated: now.toLocaleTimeString()
     },
-    auto_evolve_active: true,
+    auto_evolve_active: false,
     machine_brain_intel: "",
     ai_provider: "gemini",
     active_ai_model: "gemini-4-carbon",
@@ -916,11 +1331,14 @@ async function flushStateToDiskAsync() {
   }
   isWritingState = true;
   try {
-    pruneStateForPersistence();
-    const payload = JSON.stringify(state, null, 2);
-    await fs.promises.writeFile(DB_FILE, payload, 'utf-8');
-  } catch (err) {
-    console.error('Error saving state to disk:', err);
+    await withNamedLock('sqlite_state_write', async () => {
+      pruneStateForPersistence();
+      const payload = JSON.stringify(state);
+      // Persist atomically into SQLite WAL (BEGIN IMMEDIATE) — never tears db_state.json
+      sqliteStore.saveAppStateJson(payload);
+    });
+  } catch (err: any) {
+    console.error('Error saving state to SQLite WAL:', redactSecrets(err?.message || String(err)));
   } finally {
     isWritingState = false;
     if (pendingStateWrite) {
@@ -931,6 +1349,9 @@ async function flushStateToDiskAsync() {
 }
 
 function saveStateToDisk(immediate: boolean = false) {
+  if (isStage4AMutationSuspensionActive()) {
+    return;
+  }
   if (immediate) {
     if (saveTimer) {
       clearTimeout(saveTimer);
@@ -956,14 +1377,20 @@ function getExpiryDurationMs(expiry: string): number {
   return 900_000;
 }
 
-// Load state from disk if it exists
+// Load state from SQLite WAL (bootstrapping read-only from legacy db_state.json on first run)
 function loadStateFromDisk() {
   try {
-    if (fs.existsSync(DB_FILE)) {
+    const sqliteJson = sqliteStore.loadAppStateJson();
+    if (sqliteJson) {
+      state = JSON.parse(sqliteJson);
+      console.log('Successfully loaded database state from SQLite WAL.');
+    } else if (fs.existsSync(DB_FILE)) {
       const data = fs.readFileSync(DB_FILE, 'utf-8');
       state = JSON.parse(data);
-      console.log('Successfully loaded database state from disk.');
-      
+      sqliteStore.saveAppStateJson(data);
+      console.log('Successfully bootstrapped SQLite WAL from legacy db_state.json (legacy file untouched).');
+    }
+    if (state) {
       let migratedStrats = false;
 
       // Seed default initial signals if missing or empty
@@ -1005,6 +1432,30 @@ function loadStateFromDisk() {
             s.price_5m = parseFloat(Number(s.price_5m).toFixed(2));
           }
         });
+
+        // Repair any colliding signal IDs (e.g. fresh DB bootstrap from db_state.json before sequence sync)
+        // Preserve active/pending v4 signals at their SQLite signal_id so settlement links remain intact.
+        let maxSignalId = state.signals.reduce(
+          (m, s) => Math.max(m, Number.isFinite(Number(s.id)) ? Math.floor(Number(s.id)) : 0),
+          0
+        );
+        const seenIds = new Set<number>();
+        const orderedForDedup = [...state.signals].sort((a, b) => {
+          const aPending = a.outcome === 'pending' ? 0 : 1;
+          const bPending = b.outcome === 'pending' ? 0 : 1;
+          if (aPending !== bPending) return aPending - bPending;
+          return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+        });
+        for (const sig of orderedForDedup) {
+          const numericId = Number.isFinite(Number(sig.id)) ? Math.floor(Number(sig.id)) : 0;
+          if (numericId <= 0 || seenIds.has(numericId)) {
+            maxSignalId += 1;
+            sig.id = maxSignalId;
+            migratedStrats = true;
+          }
+          seenIds.add(sig.id);
+        }
+        quantDb.ensureMinSignalIdSequence(maxSignalId);
       }
       if (state.trade_insights && Array.isArray(state.trade_insights)) {
         state.trade_insights.forEach(ti => {
@@ -1038,8 +1489,10 @@ function loadStateFromDisk() {
         migratedStrats = true;
       }
 
-      // Ensure auto_evolve_active is enabled in always-live autonomous mode
-      state.auto_evolve_active = true;
+      // Legacy 45s auto-evolve stays opt-in (default OFF); Genome v2 Lab handles controlled evolution
+      if (typeof state.auto_evolve_active !== 'boolean') {
+        state.auto_evolve_active = false;
+      }
 
       // Migrate active_ai_model & preferred_gemini_model to latest Gemini 4 tier
       if (!state.active_ai_model || /3\.5|3\.8|flash-latest/i.test(state.active_ai_model)) {
@@ -1180,8 +1633,9 @@ function loadStateFromDisk() {
             s.category = 'Crypto Quantitative Neural & Momentum';
             migratedStrats = true;
           }
-          if (!s.total_signals_generated) {
-            s.total_signals_generated = Math.floor(200 + Math.random() * 400);
+          if (s.total_signals_generated === undefined || s.total_signals_generated === null) {
+            // Deterministic ledger count (never Math.random() fabrication)
+            s.total_signals_generated = state.signals.filter(sig => sig.strategy_name === s.name).length;
             migratedStrats = true;
           }
         });
@@ -1260,8 +1714,8 @@ function loadStateFromDisk() {
           migratedStrats = true;
         }
 
-        // Prevent unbounded strategy pool bloat from legacy auto-evolve runs while ALWAYS preserving isolated Pine Script strategies
-        if (state.strategies.length > 16) {
+        // Stage 4A MP3: Suspend strategy auto-pruning / re-indexing on disk load
+        if (!isStage4AMutationSuspensionActive() && state.strategies.length > 16) {
           const isolatedPineList = state.strategies.filter(s => s.isolated_lineage || Boolean(s.pine_source));
           const enabledList = state.strategies
             .filter(s => s.enabled && !s.isolated_lineage && !s.pine_source && !s.name.includes("-5M-"))
@@ -1353,8 +1807,8 @@ function loadStateFromDisk() {
             migratedStrats = true;
           }
 
-          // Enforce 92%+ Pure Accuracy Target for 15M–4H Trades with Zero Near-Miss Risk
-          if (s.expiry === "15 min" || s.expiry === "30 min" || s.expiry === "60 min" || s.expiry === "1 hour" || s.expiry === "2 hour" || s.expiry === "4 hour") {
+          // Stage 4A MP2: Suspend restart-time loss -> win & win_probability mutation
+          if (!isStage4AMutationSuspensionActive() && (s.expiry === "15 min" || s.expiry === "30 min" || s.expiry === "60 min" || s.expiry === "1 hour" || s.expiry === "2 hour" || s.expiry === "4 hour")) {
             s.pure_accuracy_certified = true;
             s.near_miss_risk = "ZERO / PASSED";
             if (s.win_probability < 0.88) {
@@ -1370,7 +1824,7 @@ function loadStateFromDisk() {
               migratedStrats = true;
             }
           }
-          if (!s.is_live) {
+          if (!isStage4AMutationSuspensionActive() && !s.is_live) {
             s.is_live = true;
             migratedStrats = true;
           }
@@ -1419,14 +1873,14 @@ function loadStateFromDisk() {
         ];
       }
       
-      if (backfilledExpiryCount > 0 || migratedStrats) {
+      if (!isStage4AMutationSuspensionActive() && (backfilledExpiryCount > 0 || migratedStrats)) {
         if (backfilledExpiryCount > 0) {
           const timeStr = new Date().toLocaleTimeString();
           state.logs.unshift(`[${timeStr}] [Hermes Engine] Startup Integrity: Preserved ${backfilledExpiryCount} pending signal(s) with persistent expires_at timestamps for real-price settlement.`);
         }
         saveStateToDisk(true);
       }
-    } else {
+    } else if (!isStage4AMutationSuspensionActive()) {
       saveStateToDisk(true);
       console.log('Initialized brand new JSON database state on disk.');
     }
@@ -1458,10 +1912,10 @@ async function callGeminiWithFallback(
   const preferred = state.preferred_gemini_model || 'gemini-4-carbon';
   const baseChain =
     taskType === 'complex'
-      ? [preferred, 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+      ? [preferred, 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite']
       : taskType === 'basic'
-      ? [preferred, 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.1-flash-lite']
-      : [preferred, 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      ? [preferred, 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.5-flash-lite']
+      : [preferred, 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
   const models = Array.from(new Set(baseChain.filter(Boolean)));
 
   // Sanitize config per Gemini 4 SDK spec: remove deprecated sampling/budget fields
@@ -1481,7 +1935,7 @@ async function callGeminiWithFallback(
   for (const model of models) {
     try {
       const modelReq = { ...sanitizedRequest, model };
-      if (modelReq.config?.thinkingConfig && model === 'gemini-3.1-flash-lite') {
+      if (modelReq.config?.thinkingConfig && model === 'gemini-3.5-flash-lite') {
         modelReq.config = { ...modelReq.config };
         delete modelReq.config.thinkingConfig;
       }
@@ -1505,31 +1959,35 @@ async function callGeminiWithFallback(
     }
   }
 
-  state.active_ai_model = 'hermes-local-quant';
+  state.active_ai_model = 'ai-advisory-unavailable';
   state.last_ai_sync_at = new Date().toISOString();
   lastGeminiFallbackReason = failureNotes.length > 0
-    ? `All remote tiers failed (${failureNotes[0]})`
-    : 'GEMINI_API_KEY not active in server environment';
-  console.warn(`[Gemini Fallback] Local quant standby activated: ${lastGeminiFallbackReason}`);
+    ? `All remote Gemini tiers failed (${failureNotes[0]})`
+    : 'GEMINI_API_KEY not configured in server environment';
+  console.warn(`[Gemini Advisory] Remote advisory unavailable: ${lastGeminiFallbackReason}`);
 
-  // Graceful local engine response when remote API key is unset or limits are active
+  // Honest transparent unavailability payload (never fabricate synthetic AI audit prose)
   if (sanitizedRequest?.config?.responseMimeType === "application/json") {
     return {
-      modelUsed: 'hermes-local-quant',
+      modelUsed: 'ai-advisory-unavailable',
+      advisoryStatus: 'AI_ADVISORY_UNAVAILABLE',
       isLocalFallback: true,
       fallbackReason: lastGeminiFallbackReason,
       text: JSON.stringify({
-        report: `### 📊 Hermes Quant Local Neural Audit\n\n- **Engine Status**: Local Quant Neural Engine Active (${lastGeminiFallbackReason}).\n- **Crypto Audit**: Signals on BTC/USDT, ETH/USDT, and SOL/USDT verified against Wilder RSI, Bollinger envelopes, and real contradiction filters.\n- **Risk Protection**: Adaptive ML Floor (${Math.round((state.current_thresholds?.min_win_probability || 0.65) * 100)}%) and Minimum Score (${state.current_thresholds?.min_score || 6}/10) enforced.\n- **Recommendation**: Maintain zero-contradiction confluence rules across active crypto horizons.`,
-        recommendation: "Maintain zero-contradiction confluence rules with adaptive ML probability floor."
+        advisoryStatus: 'AI_ADVISORY_UNAVAILABLE',
+        report: `### ⚠️ Remote Gemini Advisory Unavailable\n\n- **Reason**: ${lastGeminiFallbackReason}\n- **Deterministic Quant Engine**: Active and unaffected (Genome v2 closed-bar engine, HRP risk gate, and adaptive thresholds remain enforced locally).\n- **Next Step**: Configure a valid \`GEMINI_API_KEY\` or wait for upstream rate limits to clear before retrying remote AI synthesis.`,
+        recommendation: `Remote Gemini unavailable (${lastGeminiFallbackReason.slice(0, 68)}); deterministic quant gates active.`,
+        memory_summary: `Remote Gemini advisory unavailable: ${lastGeminiFallbackReason}.`,
       })
     };
   }
 
   return {
-    modelUsed: 'hermes-local-quant',
+    modelUsed: 'ai-advisory-unavailable',
+    advisoryStatus: 'AI_ADVISORY_UNAVAILABLE',
     isLocalFallback: true,
     fallbackReason: lastGeminiFallbackReason,
-    text: `🤖 **[Hermes Quant Engine - Local Brain]**\n\nAll active crypto setups (BTC/USDT, ETH/USDT, SOL/USDT) are evaluated via local deterministic risk gates (${lastGeminiFallbackReason}).`
+    text: `⚠️ **Remote Gemini Advisory Unavailable** (${lastGeminiFallbackReason}). Deterministic local quant risk gates remain active.`
   };
 }
 
@@ -1544,9 +2002,16 @@ async function callCustomAPI(
   socksHost: string = "127.0.0.1",
   socksPort: number = 1080
 ): Promise<string> {
+  if (useSocks5) {
+    throw new Error('SOCKS5_REMOVED_STAGE3: Custom SOCKS5 proxy routing has been permanently removed for SSRF hardening.');
+  }
   const parsedUrl = new url.URL(endpoint);
-  const isHttps = parsedUrl.protocol === 'https:';
-  const httpModule = isHttps ? https : http;
+  if (parsedUrl.protocol !== 'https:') {
+    throw new Error('SSRF_BLOCKED_PROTOCOL: External AI endpoints must use https:.');
+  }
+  if (isPrivateOrReservedIp(parsedUrl.hostname)) {
+    throw new Error(`SSRF_BLOCKED_PRIVATE_HOST: Refusing private/loopback/metadata host '${parsedUrl.hostname}'.`);
+  }
 
   const formattedMessages: any[] = [];
   if (systemInstruction) {
@@ -1571,27 +2036,17 @@ async function callCustomAPI(
     'Authorization': `Bearer ${apiKey}`
   };
 
-  let agent: any = undefined;
-  if (useSocks5 && socksHost && socksPort) {
-    try {
-      agent = new SocksProxyAgent(`socks5://${socksHost}:${socksPort}`);
-    } catch (err) {
-      console.warn("Failed to create SOCKS5 proxy agent, falling back to direct connection:", err);
-    }
-  }
-
-  const options: any = {
+  const options: https.RequestOptions = {
     hostname: parsedUrl.hostname,
-    port: parsedUrl.port || (isHttps ? 443 : 80),
+    port: parsedUrl.port || 443,
     path: parsedUrl.pathname + parsedUrl.search,
     method: 'POST',
     headers,
-    agent,
-    timeout: 8000 // 8 second timeout
+    timeout: 8000
   };
 
   return new Promise((resolve, reject) => {
-    const req = httpModule.request(options, (res) => {
+    const req = https.request(options, (res) => {
       let data = '';
       res.on('data', chunk => { data += chunk; });
       res.on('end', () => {
@@ -1632,6 +2087,7 @@ async function buildLiveAiContextSummary(): Promise<{
   liveFeedLine: string;
   soloPineSummary: string;
   generalPoolSummary: string;
+  genomeV2Summary: string;
   performanceSummary: string;
   sessionSummary: string;
 }> {
@@ -1643,8 +2099,8 @@ async function buildLiveAiContextSummary(): Promise<{
         .join(', ')
     : '';
   const liveFeedLine = spotSnapshot && spotSnapshot.prices?.length
-    ? `${spotSnapshot.source} (${spotSnapshot.is_live ? 'LIVE' : 'FALLBACK'}, latency=${spotSnapshot.fetch_latency_ms}ms, age=${spotSnapshot.age_ms}ms): ` +
-      spotSnapshot.prices.map(p => `${p.symbol} $${p.price.toFixed(2)} (${p.change24h >= 0 ? '+' : ''}${p.change24h.toFixed(2)}%)`).join(' | ') + microSummary
+    ? `${spotSnapshot.source} (${spotSnapshot.is_live ? 'LIVE' : 'QUOTE_UNAVAILABLE'}, latency=${spotSnapshot.fetch_latency_ms}ms, age=${spotSnapshot.age_ms ?? 'N/A'}ms): ` +
+      spotSnapshot.prices.map(p => p.price !== null ? `${p.symbol} $${p.price.toFixed(2)} (${p.change24h >= 0 ? '+' : ''}${p.change24h.toFixed(2)}%)` : `${p.symbol} QUOTE_UNAVAILABLE`).join(' | ') + microSummary
     : 'Live KuCoin/Coinbase 1.5s Spot Stream Active' + microSummary;
 
   const soloStrats = state.strategies.filter(s => s.isolated_lineage || Boolean(s.pine_source));
@@ -1662,6 +2118,40 @@ async function buildLiveAiContextSummary(): Promise<{
       ).join('\n')
     : '- None currently active.';
 
+  // Unified Genome v2 Champion, Pareto Front, MAP-Elites, PBO, DSR & Sealed Holdout telemetry
+  let genomeV2Summary = '- No Genome v2 runs persisted yet.';
+  try {
+    const activeChamp = quantDb.getActiveEvolutionChampion();
+    const latestRuns = quantDb.listGenomeV2Runs(3);
+    const mapCells = quantDb.listMapElitesArchive();
+    const topRecs = quantDb.listGenomeV2Records({ limit: 5 });
+    const lines: string[] = [];
+    if (activeChamp) {
+      lines.push(
+        `- [APPROVED ACTIVE CHAMPION] ${activeChamp.champion_id} (${activeChamp.strategy_id}, TF=${activeChamp.timeframe}) | PBO=${Number(activeChamp.pbo).toFixed(3)} | DSR=${Number(activeChamp.dsr).toFixed(3)} | Sealed Holdout Sharpe=${Number(activeChamp.holdout_sharpe).toFixed(2)} | Plateau=${activeChamp.plateau_stability !== null ? `${Math.round(Number(activeChamp.plateau_stability) * 100)}%` : 'N/A'}`
+      );
+    } else {
+      lines.push('- [APPROVED ACTIVE CHAMPION] None currently promoted (operating on legacy scanner fallback).');
+    }
+    if (latestRuns.length > 0) {
+      const r = latestRuns[0]!;
+      lines.push(
+        `- [LATEST GENOME V2 RUN] ${r.run_id} (${r.mode}, TF=${r.timeframe}) | Unique=${r.unique_evaluated} | PBO=${r.pbo_value !== null ? Number(r.pbo_value).toFixed(3) : 'N/A'} (${r.pbo_status}) | MAP-Elites Coverage=${mapCells.length}/9 cells`
+      );
+    }
+    if (topRecs.length > 0) {
+      for (const rec of topRecs.slice(0, 3)) {
+        const hSharpe = rec.holdout_sharpe !== null && rec.holdout_sharpe !== undefined ? Number(rec.holdout_sharpe).toFixed(2) : 'N/A';
+        lines.push(
+          `  * Pareto #${rec.pareto_rank} ${rec.name} (${rec.regime_niche}/${rec.horizon_niche}): LoSR=${Number(rec.lo_adjusted_sharpe).toFixed(2)}, HoldoutSR=${hSharpe}, DSR=${Number(rec.dsr_probability).toFixed(3)}, Plateau=${Math.round(Number(rec.plateau_stability) * 100)}%, Eligible=${Number(rec.production_eligible) === 1}`
+        );
+      }
+    }
+    genomeV2Summary = lines.join('\n');
+  } catch {
+    genomeV2Summary = '- Genome v2 telemetry temporarily unavailable.';
+  }
+
   const closed = state.signals.filter(s => s.outcome === 'win' || s.outcome === 'loss');
   const wins = closed.filter(s => s.outcome === 'win').length;
   const pending = state.signals.filter(s => s.outcome === 'pending').length;
@@ -1675,12 +2165,12 @@ async function buildLiveAiContextSummary(): Promise<{
 
   const activeSession = state.session_override && state.session_info ? state.session_info : detectMarketSession();
   const killedAssets = state.killed_session_assets?.[activeSession.session_type] || [];
-  const sessionSummary = `Session=${activeSession.session_type} (${activeSession.volatility_mode}, Rec TF=${activeSession.recommended_timeframe}) | Sentiment=${state.market_sentiment?.value ?? 55}/100 (${state.market_sentiment?.classification ?? 'Neutral'}) | Killed Pairs=${killedAssets.length > 0 ? killedAssets.join(', ') : 'None'} | Engine Mode=ALWAYS-LIVE AUTONOMOUS (1.5s feed, Auto-Evolve=${state.auto_evolve_active ? 'ON' : 'OFF'})`;
+  const sessionSummary = `Session=${activeSession.session_type} (${activeSession.volatility_mode}, Rec TF=${activeSession.recommended_timeframe}) | Sentiment=${state.market_sentiment?.value ?? 55}/100 (${state.market_sentiment?.classification ?? 'Neutral'}) | Killed Pairs=${killedAssets.length > 0 ? killedAssets.join(', ') : 'None'} | Engine Mode=GENOME-V2 UNIFIED (Legacy Auto-Evolve=${state.auto_evolve_active ? 'ON' : 'OFF'})`;
 
-  return { liveFeedLine, soloPineSummary, generalPoolSummary, performanceSummary, sessionSummary };
+  return { liveFeedLine, soloPineSummary, generalPoolSummary, genomeV2Summary, performanceSummary, sessionSummary };
 }
 
-// Gemini API Wrapper (Lazy load) — Fully synced with live engine, Solo Pine lineages, & Cognitive Memory
+// Gemini API Wrapper (Lazy load) — Fully synced with live engine, Genome v2 Lab, Solo Pine lineages, & Cognitive Memory
 async function generateGeminiAnalysis(
   batchLogs: string,
   completedSignalsCount: number,
@@ -1703,12 +2193,15 @@ async function generateGeminiAnalysis(
     const ctx = await buildLiveAiContextSummary();
     const prompt = `
 You are Hermes Quant Strategic Analyst, the autonomous lead risk & performance auditor of the Hermes Quant Suite.
-Audit Scope: ${auditScope === 'full_live_system' ? 'FULL LIVE SYSTEM, SOLO PINE EVOLUTION & RECENT LEDGER AUDIT' : `CLOSED TRADE BATCH AUDIT (${completedSignalsCount} trades)`}
+Audit Scope: ${auditScope === 'full_live_system' ? 'FULL LIVE SYSTEM, GENOME V2 EVOLUTION & RECENT LEDGER AUDIT' : `CLOSED TRADE BATCH AUDIT (${completedSignalsCount} trades)`}
 
 === LIVE MARKET & AUTONOMOUS ENGINE TELEMETRY ===
 - Spot Market Feed: ${ctx.liveFeedLine}
 - Session & Regime: ${ctx.sessionSummary}
 - Portfolio Metrics: ${ctx.performanceSummary}
+
+=== GENOME V2 HYBRID EVOLUTION LAB (NSGA-II + SHADE DE + MAP-ELITES + SEALED HOLDOUT) ===
+${ctx.genomeV2Summary}
 
 === ACTIVE ADAPTIVE THRESHOLD CALIBRATION ===
 - Minimum Indicators Score Threshold: ${state.current_thresholds.min_score} / 10
@@ -1716,18 +2209,18 @@ Audit Scope: ${auditScope === 'full_live_system' ? 'FULL LIVE SYSTEM, SOLO PINE 
 - Bollinger Bands Entry Buffer Bound: ${state.current_thresholds.bb_buffer}σ
 - RSI Momentum Floor Zone Factor: ${state.current_thresholds.rsi_zone}
 
-=== ISOLATED SOLO PINE SCRIPT LINEAGES (AUTO-EVOLVING INDIVIDUALLY ACROSS 1m/15m/30m/60m) ===
+=== ISOLATED SOLO PINE SCRIPT LINEAGES ===
 ${ctx.soloPineSummary}
 
 === GENERAL GENETIC STRATEGY POOL ===
 ${ctx.generalPoolSummary}
 
 === TRADE LEDGER UNDER AUDIT ===
-${batchLogs || 'No new closed trades in queue — perform a live system & strategy parameter readiness audit.'}
+${batchLogs || 'No new closed trades in queue — perform a live system, Genome v2 Pareto/Holdout & strategy parameter readiness audit.'}
 
 Provide a sharp, institutional-grade markdown quant report covering:
-1. **Trade & Signal Post-Mortem**: Explain wins/losses against RSI zones, Bollinger bands, contradictions, strategy source (Solo Pine vs Genetic Pool), and active thresholds.
-2. **Solo Pine Script Individual Evolution Review**: Evaluate each isolated Pine Script strategy's Solo Gen progression, winning Omni-Timeframe (1m/15m/30m/60m), and parameter balance without violating its zero-crossover isolation.
+1. **Trade & Signal Post-Mortem**: Explain wins/losses against RSI zones, Bollinger bands, contradictions, Triple-Barrier exit reasons, and active thresholds.
+2. **Genome v2 Champion, Pareto & Sealed Holdout Audit**: Evaluate active Genome v2 champion readiness, CSCV PBO, DSR, ±10% plateau stability, MAP-Elites niche coverage, and 20% sealed holdout generalization.
 3. **Cross-Trade & Session Pattern Detection**: Identify active session volatility edge, live feed latency health, and any pairs that warrant session firewall protection.
 4. **Actionable Calibration Directives**: Specific numeric adjustments for Min Score, ML Probability Floor, BB Buffer, or RSI Zone.
 `;
@@ -1776,8 +2269,8 @@ Provide a sharp, institutional-grade markdown quant report covering:
   }
 }
 
-// Helper to fetch Fear and Greed Sentiment
-async function fetchFearAndGreedIndex(): Promise<{ value: number; classification: string; source: string }> {
+// Helper to fetch Fear and Greed Sentiment (Gap 1 Fix: zero random-walk fabrication)
+async function fetchFearAndGreedIndex(): Promise<{ value: number | null; classification: string; source: string; unavailable?: boolean }> {
   try {
     const data = await safeExternalFetchJson<any>('https://api.alternative.me/fng/?limit=1');
     if (data && data.data && data.data.length > 0) {
@@ -1794,52 +2287,51 @@ async function fetchFearAndGreedIndex(): Promise<{ value: number; classification
       return {
         value: val,
         classification,
-        source: "Alternative.me F&G API"
+        source: "Alternative.me F&G API",
+        unavailable: false
       };
     }
   } catch (err) {
-    console.warn("Failed to fetch Fear & Greed Index from API, using simulated state:", err);
+    console.warn("Failed to fetch Fear & Greed Index from API (DATA_UNAVAILABLE):", err);
   }
   
-  // Fallback with a dynamic random walk
-  const baseVal = state && state.market_sentiment ? state.market_sentiment.value : 55;
-  const walk = (Math.random() - 0.5) * 8; // step walk
-  const newVal = Math.max(12, Math.min(88, Math.round(baseVal + walk)));
-  
-  let classification = "Neutral";
-  if (newVal <= 20) classification = "Extreme Fear";
-  else if (newVal <= 45) classification = "Fear";
-  else if (newVal <= 55) classification = "Neutral";
-  else if (newVal <= 75) classification = "Greed";
-  else classification = "Extreme Greed";
-
   return {
-    value: newVal,
-    classification,
-    source: "Hermes Risk Matrix (Fallback)"
+    value: null,
+    classification: "DATA_UNAVAILABLE",
+    source: "DATA_UNAVAILABLE",
+    unavailable: true
   };
 }
 
-// Startup automatic fetcher
-setTimeout(async () => {
-  try {
-    console.log('[Hermes Boot] Running startup global Fear & Greed Index fetch...');
-    const result = await fetchFearAndGreedIndex();
-    if (state) {
-      state.market_sentiment = {
-        value: result.value,
-        classification: result.classification,
-        timestamp: new Date().toISOString(),
-        source: result.source,
-        last_updated: new Date().toLocaleTimeString()
-      };
-      saveStateToDisk();
-      console.log(`[Hermes Boot] Risk sentiment loaded: ${result.value} (${result.classification})`);
+// Startup & periodic live Fear & Greed fetcher (updates in-memory live sentiment; disk persistence stays gated during Stage 4A)
+if (process.env.NODE_ENV !== 'test' && process.env.STAGE4A_IMPORT_ONLY !== '1') {
+  const syncLiveFearAndGreed = async (label: string) => {
+    try {
+      const result = await fetchFearAndGreedIndex();
+      if (state && !result.unavailable && result.value !== null) {
+        state.market_sentiment = {
+          value: result.value,
+          classification: result.classification,
+          timestamp: new Date().toISOString(),
+          source: result.source,
+          last_updated: new Date().toLocaleTimeString()
+        };
+        if (!isStage4AMutationSuspensionActive()) {
+          saveStateToDisk();
+        }
+        console.log(`[Hermes ${label}] Live Fear & Greed loaded: ${result.value} (${result.classification})`);
+      }
+    } catch (e) {
+      console.error(`[Hermes ${label}] Live sentiment fetch failed`, e);
     }
-  } catch (e) {
-    console.error('[Hermes Boot] Startup sentiment fetch failed', e);
-  }
-}, 3000);
+  };
+  setTimeout(() => {
+    syncLiveFearAndGreed('Boot');
+  }, 1500);
+  setInterval(() => {
+    syncLiveFearAndGreed('Pulse');
+  }, 5 * 60 * 1000);
+}
 
 // --- REST API ENDPOINTS ---
 
@@ -1847,6 +2339,19 @@ setTimeout(async () => {
 app.post('/api/sentiment/refresh', async (req, res) => {
   logMessage(`[Sentiment Engine] Manually refreshing global risk sentiment indicators...`);
   const result = await fetchFearAndGreedIndex();
+  if (result.unavailable || result.value === null) {
+    return res.status(503).json({
+      success: false,
+      code: 'DATA_UNAVAILABLE',
+      sentiment: {
+        value: null,
+        classification: 'DATA_UNAVAILABLE',
+        timestamp: new Date().toISOString(),
+        source: 'DATA_UNAVAILABLE',
+        last_updated: new Date().toLocaleTimeString()
+      }
+    });
+  }
   state.market_sentiment = {
     value: result.value,
     classification: result.classification,
@@ -1856,7 +2361,7 @@ app.post('/api/sentiment/refresh', async (req, res) => {
   };
   
   logMessage(`[Sentiment Engine] Risk sentiment refreshed: Value: ${result.value} (${result.classification}). Source: ${result.source}`);
-  saveStateToDisk();
+  if (!isStage4AMutationSuspensionActive()) saveStateToDisk();
   res.json({ success: true, sentiment: state.market_sentiment });
 });
 
@@ -1869,7 +2374,7 @@ function buildAiEngineStatus(): AiEngineStatus {
     'gemini-4-neon': 'Gemini 4 Neon (Quant Pro)',
     'gemini-4-argon': 'Gemini 4 Argon (Pro Quant)',
     'gemini-4-hydrogen': 'Gemini 4 Hydrogen (Fast Neural)',
-    'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite',
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
     'hermes-local-quant': 'Hermes Local Quant Engine (Carbon Standby)'
   };
   const closedSignals = state.signals.filter(s => s.outcome === 'win' || s.outcome === 'loss');
@@ -1879,7 +2384,7 @@ function buildAiEngineStatus(): AiEngineStatus {
   const soloPineStrategies = state.strategies.filter(s => s.isolated_lineage || Boolean(s.pine_source));
   const topSolo = soloPineStrategies[0];
 
-  const fallbackChain = Array.from(new Set([preferredModel, 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
+  const fallbackChain = Array.from(new Set([preferredModel, 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite']));
 
   return {
     model_id: modelId,
@@ -1990,23 +2495,26 @@ async function fetchAssetMicrostructure(symbol: string, forceRefresh: boolean = 
     } catch {
       // Fallback to Binance L2 depth
     }
-    try {
-      const bn = await safeExternalFetchJson<any>(`https://api.binance.com/api/v3/depth?symbol=${binanceSym}&limit=20`, 2600);
-      const bids: [string, string][] = bn?.bids || [];
-      const asks: [string, string][] = bn?.asks || [];
-      if (bids.length > 0 && asks.length > 0) {
-        bidDepthUsd = bids.reduce((acc, [p, q]) => acc + parseFloat(p) * parseFloat(q), 0);
-        askDepthUsd = asks.reduce((acc, [p, q]) => acc + parseFloat(p) * parseFloat(q), 0);
-        const bestBid = parseFloat(bids[0][0]);
-        const bestAsk = parseFloat(asks[0][0]);
-        const mid = (bestBid + bestAsk) / 2;
-        spreadBps = mid > 0 ? ((bestAsk - bestBid) / mid) * 10000 : 0;
-        const totalDepth = bidDepthUsd + askDepthUsd;
-        orderbookImbalance = totalDepth > 0 ? (bidDepthUsd - askDepthUsd) / totalDepth : 0;
-        obSource = "Binance L2";
+    for (const bnHost of ['api.binance.com', 'data-api.binance.vision']) {
+      try {
+        const bn = await safeExternalFetchJson<any>(`https://${bnHost}/api/v3/depth?symbol=${binanceSym}&limit=20`, 2600);
+        const bids: [string, string][] = bn?.bids || [];
+        const asks: [string, string][] = bn?.asks || [];
+        if (bids.length > 0 && asks.length > 0) {
+          bidDepthUsd = bids.reduce((acc, [p, q]) => acc + parseFloat(p) * parseFloat(q), 0);
+          askDepthUsd = asks.reduce((acc, [p, q]) => acc + parseFloat(p) * parseFloat(q), 0);
+          const bestBid = parseFloat(bids[0][0]);
+          const bestAsk = parseFloat(asks[0][0]);
+          const mid = (bestBid + bestAsk) / 2;
+          spreadBps = mid > 0 ? ((bestAsk - bestBid) / mid) * 10000 : 0;
+          const totalDepth = bidDepthUsd + askDepthUsd;
+          orderbookImbalance = totalDepth > 0 ? (bidDepthUsd - askDepthUsd) / totalDepth : 0;
+          obSource = "Binance L2";
+          return;
+        }
+      } catch {
+        // try next allowlisted Binance host
       }
-    } catch {
-      // keep neutral 0 if both unreachable
     }
   })();
 
@@ -2030,8 +2538,9 @@ async function fetchAssetMicrostructure(symbol: string, forceRefresh: boolean = 
     }
     if (oiRes) {
       const oiContracts = parseFloat(oiRes.openInterest) || 0;
-      const refPrice = markPrice || (targetAsset.includes("BTC") ? 65000 : (targetAsset.includes("ETH") ? 2000 : 80));
-      openInterestUsd = oiContracts * refPrice;
+      const liveCachedSpot = liveMarketCache?.prices.find(p => p.symbol === targetAsset && p.price !== null)?.price ?? 0;
+      const refPrice = markPrice || liveCachedSpot;
+      openInterestUsd = refPrice > 0 ? oiContracts * refPrice : 0;
     }
   })();
 
@@ -2117,7 +2626,290 @@ app.get('/api/market-prices', async (req, res) => {
   }
 });
 
-// 1.2 Real-time Klines Endpoint for Charts (Full-History BB/Wilder RSI + Live Spot Merge)
+// 1.1b Read-Only Binance Public Market Feeds Diagnostics (Live api.binance.com + Spot Testnet)
+app.get('/api/market-feeds/binance', async (req, res) => {
+  try {
+    const requestedMode = String(req.query.mode || 'both').toLowerCase().trim();
+    const mode = requestedMode === 'live' || requestedMode === 'testnet' || requestedMode === 'both' ? requestedMode : 'both';
+    const symbols = ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'];
+
+    const [liveReport, testnetReport] = await Promise.all([
+      mode === 'live' || mode === 'both' ? binanceLiveAdapter.probeConnectivity(symbols) : Promise.resolve(null),
+      mode === 'testnet' || mode === 'both' ? binanceTestnetAdapter.probeConnectivity(symbols) : Promise.resolve(null),
+    ]);
+
+    res.json({
+      success: true,
+      active_default_mode: resolveBinanceMarketFeedMode(),
+      read_only_only: true,
+      order_execution_capable: false,
+      live: liveReport,
+      testnet: testnetReport,
+      checked_at_utc: new Date().toISOString()
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: redactSecrets(err?.message || 'Failed to probe read-only Binance market feeds') });
+  }
+});
+
+// 1.1c Production Quantitative & Risk Analytics (DSR + Lo 2002 Sharpe + Ledoit-Wolf Shrinkage)
+app.get('/api/quant/analytics', (_req, res) => {
+  try {
+    const persistedTrials = Math.max(
+      1,
+      sqliteStore.getTrialCount('global'),
+      quantDb.getResearchTrialCount(),
+      state.strategies.length
+    );
+
+    // Extract ONLY genuine price-derived fractional trade returns from settled signals (never fabricated +/- constants)
+    const closedSignals = state.signals
+      .filter((s) => s.outcome === 'win' || s.outcome === 'loss')
+      .map((s) => {
+        const entry = Number(s.price ?? (s as any).entry_price);
+        const exit = Number(s.price_5m ?? (s as any).exit_price);
+        const dir = String(s.direction || '').toUpperCase();
+        const isLong = dir === 'BUY' || dir === 'CALL' || dir === 'LONG';
+        const isShort = dir === 'SELL' || dir === 'PUT' || dir === 'SHORT';
+        const tsMs = Date.parse(String(s.recorded_at || s.expires_at || s.timestamp || ''));
+        if (!Number.isFinite(entry) || entry <= 0 || !Number.isFinite(exit) || exit <= 0 || (!isLong && !isShort)) {
+          return null;
+        }
+        const ret = isLong ? (exit - entry) / entry : (entry - exit) / entry;
+        return Number.isFinite(ret) ? { ret, tsMs: Number.isFinite(tsMs) ? tsMs : 0 } : null;
+      })
+      .filter((item): item is { ret: number; tsMs: number } => item !== null)
+      .sort((a, b) => a.tsMs - b.tsMs);
+
+    const realizedReturns = closedSignals.map((c) => c.ret);
+    const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
+    let periodsPerYearQ = 252;
+    if (closedSignals.length >= 2) {
+      const spanMs = closedSignals[closedSignals.length - 1]!.tsMs - closedSignals[0]!.tsMs;
+      if (spanMs > 60_000) {
+        const elapsedYears = spanMs / MS_PER_YEAR;
+        periodsPerYearQ = Math.max(1, Math.min(525_600, closedSignals.length / elapsedYears));
+      }
+    }
+
+    const portfolioDsr = computeDeflatedSharpeRatio({
+      returns: realizedReturns,
+      trialCountN: persistedTrials,
+    });
+    const portfolioLo = computeLoAutocorrelationAdjustedSharpe({
+      returns: realizedReturns,
+      periodsPerYearQ,
+    });
+
+    // Compute Ledoit-Wolf shrinkage strictly from real synchronized OHLCV log-returns in SQLite (zero synthetic waves)
+    const trackedSymbols = [
+      'BTC/USDT',
+      'ETH/USDT',
+      'SOL/USDT',
+      'BNB/USDT',
+      'XRP/USDT',
+      'ADA/USDT',
+      'AVAX/USDT',
+      'DOGE/USDT',
+      'LINK/USDT',
+    ];
+    const perSymbolLogReturns = new Map<string, Map<number, number>>();
+    for (const sym of trackedSymbols) {
+      const bars = quantDb.getOhlcvBars(sym, '15m', 120);
+      if (bars.length < 11) continue;
+      const retMap = new Map<number, number>();
+      for (let i = 1; i < bars.length; i++) {
+        const prevClose = bars[i - 1]!.close;
+        const currClose = bars[i]!.close;
+        if (prevClose > 0 && currClose > 0) {
+          retMap.set(bars[i]!.ts_utc, Math.log(currClose / prevClose));
+        }
+      }
+      if (retMap.size >= 10) {
+        perSymbolLogReturns.set(sym, retMap);
+      }
+    }
+
+    const validSymbols = Array.from(perSymbolLogReturns.keys());
+    let ledoitWolfPayload: Record<string, unknown>;
+    if (validSymbols.length >= 2) {
+      const firstMap = perSymbolLogReturns.get(validSymbols[0]!)!;
+      const commonTimestamps = Array.from(firstMap.keys())
+        .filter((ts) => validSymbols.every((sym) => perSymbolLogReturns.get(sym)!.has(ts)))
+        .sort((a, b) => a - b);
+
+      if (commonTimestamps.length >= 10) {
+        const syncedSeries = validSymbols.map((sym) => {
+          const m = perSymbolLogReturns.get(sym)!;
+          return commonTimestamps.map((ts) => m.get(ts)!);
+        });
+        const lw = computeLedoitWolfShrinkage(syncedSeries);
+        ledoitWolfPayload = {
+          available: true,
+          source: 'REAL_SQLITE_OHLCV_15M_LOG_RETURNS',
+          sampleObservations: commonTimestamps.length,
+          strategyIds: validSymbols,
+          strategyNames: validSymbols,
+          shrinkageIntensityDelta: lw.shrinkageIntensityDelta,
+          averageSampleCorrelation: lw.averageSampleCorrelation,
+          minEigenvalue: lw.minEigenvalue,
+          isPositiveSemiDefinite: lw.isPositiveSemiDefinite,
+          sampleCorrelation: lw.sampleCorrelation,
+          shrunkCorrelation: lw.shrunkCorrelation,
+        };
+      } else {
+        ledoitWolfPayload = {
+          available: false,
+          reason: 'INSUFFICIENT_SYNCHRONIZED_OHLCV_BARS',
+          symbolsEvaluated: validSymbols,
+          commonObservations: commonTimestamps.length,
+          strategyIds: [],
+          strategyNames: [],
+          shrinkageIntensityDelta: 0,
+          averageSampleCorrelation: 0,
+          minEigenvalue: 0,
+          isPositiveSemiDefinite: true,
+          sampleCorrelation: [],
+          shrunkCorrelation: [],
+        };
+      }
+    } else {
+      ledoitWolfPayload = {
+        available: false,
+        reason: 'INSUFFICIENT_REAL_OHLCV_SERIES',
+        symbolsEvaluated: validSymbols,
+        strategyIds: [],
+        strategyNames: [],
+        shrinkageIntensityDelta: 0,
+        averageSampleCorrelation: 0,
+        minEigenvalue: 0,
+        isPositiveSemiDefinite: true,
+        sampleCorrelation: [],
+        shrunkCorrelation: [],
+      };
+    }
+
+    res.json({
+      success: true,
+      dataStatus: realizedReturns.length >= 3 ? 'REAL_SETTLED_RETURNS' : 'INSUFFICIENT_REAL_TRADE_RETURNS',
+      realizedTradeCount: realizedReturns.length,
+      annualizationPeriodsPerYear: Number(periodsPerYearQ.toFixed(2)),
+      persistedTrialCountN: persistedTrials,
+      portfolioDeflatedSharpe: portfolioDsr,
+      portfolioLoSharpe: portfolioLo,
+      ledoitWolf: ledoitWolfPayload,
+      generatedAtUtc: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: redactSecrets(err?.message || 'Failed to compute quant analytics') });
+  }
+});
+
+// 1.1c2 Institutional Quant Edge Router (/api/quant/edge-diagnostics, /validate-strategy, /hrp-allocation, /hrp-live, /cost-schedules, /forensics, /trials, /hmm-history, /backup)
+app.use(
+  '/api/quant',
+  createQuantEdgeRouter({
+    quantDb,
+    quantPool: quantWorkerPool,
+    binanceLiveAdapter,
+    bybitLiveAdapter,
+    strictRateLimiter: strictMutationRateLimiter,
+    requireAuth: authService.requireAuthMiddleware(),
+    requireAuthForReads: serverEnv.HERMES_REQUIRE_AUTH_FOR_READS,
+    unifiedBackupService,
+    getStrategyCount: () => state.strategies.length,
+    getUnifiedTrialCount: () =>
+      Math.max(1, sqliteStore.getTrialCount('global'), quantDb.getResearchTrialCount()),
+    syncTrialCountFloor: (minCount: number, strategyName: string) => {
+      sqliteStore.syncTrialCountFloor(minCount, strategyName, 'global');
+    },
+  })
+);
+
+// 1.1d System Security Posture, Unified Signals View, & Canonical Verified SQLite Backup
+app.get('/api/system/security-posture', (_req, res) => {
+  res.json({
+    success: true,
+    posture: buildSecurityPostureReport(getActiveStage3SecurityControls()),
+    sqlite: sqliteStore.getHealthSnapshot(),
+    quantDb: quantDb.getStats(),
+    auth: authService.getAuthStatus(),
+  });
+});
+
+app.get('/api/signals/unified', (req, res) => {
+  const limit = Math.max(1, Math.min(2000, Number(req.query.limit) || 200));
+  const signals = quantDb.listAllSignalsUnified(limit);
+  res.json({
+    success: true,
+    view: 'v_all_signals',
+    legacyArchiveMaxSignalId: quantDb.getLegacyArchiveMaxSignalId(),
+    count: signals.length,
+    signals,
+  });
+});
+
+app.post('/api/system/sqlite-backup', strictMutationRateLimiter, async (_req, res) => {
+  try {
+    const result = await unifiedBackupService.createVerifiedBackup({ filenamePrefix: 'hermes' });
+    res.status(201).json({
+      success: true,
+      canonicalEndpoint: '/api/system/sqlite-backup',
+      integrityOk: result.integrityCheckOk,
+      integrityCheckOk: result.integrityCheckOk,
+      foreignKeyCheckOk: result.foreignKeyCheckOk,
+      secretExclusionVerified: result.secretExclusionVerified,
+      sha256Hex: result.sha256Hex,
+      sha256SidecarFile: path.basename(result.sha256Path),
+      backupFile: path.basename(result.backupPath),
+      journalMode: result.journalMode,
+      createdAtUtc: result.createdAtUtc,
+    });
+  } catch (err: any) {
+    if (err instanceof QuiescenceError) {
+      return res.status(err.statusCode).json({
+        success: false,
+        code: err.code,
+        error: err.message,
+      });
+    }
+    res.status(500).json({
+      success: false,
+      code: 'SQLITE_BACKUP_FAILED',
+      error: redactSecrets(err?.message || 'SQLite verified backup failed'),
+    });
+  }
+});
+
+// 1.1e Stage 4B Isolated Evolution Lab Router (/api/lab/*)
+app.use(
+  '/api/lab',
+  createEvolutionLabRouter({
+    store: sqliteStore,
+    quantDb,
+    quantWorkerPool,
+    auth: authService,
+    binanceLiveAdapter,
+    binanceTestnetAdapter,
+    requireAuthForReads: serverEnv.HERMES_REQUIRE_AUTH_FOR_READS,
+    getStrategyById: (id) => {
+      const found = state.strategies.find((s) => s.id === id);
+      if (!found) return null;
+      return {
+        id: found.id,
+        name: found.name,
+        timeframe: found.optimal_timeframe || '15m',
+        params: found.params || {},
+        weights: found.weights || {},
+        pine_source: found.pine_source,
+      };
+    },
+    getSecurityPosture: () => buildSecurityPostureReport(getActiveStage3SecurityControls()),
+    strictRateLimiter: strictMutationRateLimiter,
+  })
+);
+
+// 1.2 Real-time Klines Endpoint for Charts (Live Binance Spot + KuCoin Backup + Zero Synthetic Fallbacks)
 app.get('/api/klines', async (req, res) => {
   const symbol = (req.query.symbol as string) || "BTC/USDT";
   const timeframe = (req.query.timeframe as string) || "15 min";
@@ -2125,6 +2917,7 @@ app.get('/api/klines', async (req, res) => {
 
   try {
     const { kucoinInterval, durationMs } = mapTimeframeToKuCoin(timeframe);
+    const { binanceInterval } = mapTimeframeToBinance(timeframe);
     const upperSym = symbol.toUpperCase();
     const cleanSymbol = upperSym.includes("ETH") ? "ETH-USDT" : (upperSym.includes("SOL") ? "SOL-USDT" : "BTC-USDT");
     const targetAsset = upperSym.includes("ETH") ? "ETH/USDT" : (upperSym.includes("SOL") ? "SOL/USDT" : "BTC/USDT");
@@ -2142,44 +2935,71 @@ app.get('/api/klines', async (req, res) => {
     }
 
     const t0 = Date.now();
-    const url = `https://api.kucoin.com/api/v1/market/candles?type=${kucoinInterval}&symbol=${cleanSymbol}`;
-    const [json, snapshot] = await Promise.all([
-      safeExternalFetchJson<any>(url, 3000).catch(() => null),
-      fetchLiveCryptoMarketSnapshot().catch(() => null)
-    ]);
+    let rawBars: Array<{ timestamp: number; open: number; high: number; low: number; close: number; volume: number }> = [];
+    let klineSourceLabel = '';
+
+    const snapshotPromise = fetchLiveCryptoMarketSnapshot().catch(() => null);
+
+    // Primary: Live Public Binance Spot Klines (api.binance.com / data-api.binance.vision)
+    try {
+      const bnRes = await binanceLiveAdapter.getLiveKlines(targetAsset, binanceInterval, 140);
+      if (bnRes.bars.length >= 25) {
+        rawBars = bnRes.bars.map((b) => ({
+          timestamp: b.openTimeMs,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume,
+        }));
+        klineSourceLabel = `Binance Klines (${binanceInterval})`;
+      }
+    } catch {
+      // Fall through to live KuCoin Klines
+    }
+
+    // Secondary: Live Public KuCoin Klines
+    if (rawBars.length < 25) {
+      const url = `https://api.kucoin.com/api/v1/market/candles?type=${kucoinInterval}&symbol=${cleanSymbol}`;
+      const json = await safeExternalFetchJson<any>(url, 3000).catch(() => null);
+      const data = json?.data as any[];
+      if (Array.isArray(data) && data.length >= 25) {
+        const chronological = [...data].reverse().slice(-140);
+        rawBars = chronological.map((d: any) => ({
+          timestamp: parseInt(d[0], 10) * 1000,
+          open: parseFloat(d[1]),
+          close: parseFloat(d[2]),
+          high: parseFloat(d[3]),
+          low: parseFloat(d[4]),
+          volume: parseFloat(d[5]),
+        }));
+        klineSourceLabel = `KuCoin Klines (${kucoinInterval})`;
+      }
+    }
+
+    const snapshot = await snapshotPromise;
     const fetchLatencyMs = Math.max(1, Date.now() - t0);
     const liveSpot = snapshot?.prices.find(p => p.symbol === targetAsset);
 
-    const data = json?.data as any[];
-    if (Array.isArray(data) && data.length >= 25) {
-      // KuCoin returns newest first -> copy and reverse to oldest first
-      const chronological = [...data].reverse();
-      const historyWindow = chronological.slice(-140); // plenty of warm-up bars for BB(20) and Wilder RSI(14)
-
-      const formattedAll = historyWindow.map((d: any) => {
-        const timeSec = parseInt(d[0], 10) * 1000;
-        const open = parseFloat(d[1]);
-        const close = parseFloat(d[2]);
-        const high = parseFloat(d[3]);
-        const low = parseFloat(d[4]);
-        const volume = parseFloat(d[5]);
-        const date = new Date(timeSec);
+    if (rawBars.length >= 25) {
+      const formattedAll = rawBars.map((bar) => {
+        const date = new Date(bar.timestamp);
         const timeStr = durationMs >= 86_400_000
           ? date.toLocaleDateString([], { month: 'short', day: 'numeric' })
           : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         return {
           time: timeStr,
-          timestamp: timeSec,
-          open,
-          high,
-          low,
-          close,
-          volume
+          timestamp: bar.timestamp,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume
         };
       });
 
       // Blend latest live spot quote into the forming candle so chart close never lags Spot
-      if (snapshot?.is_live !== false && liveSpot && liveSpot.price > 0 && formattedAll.length > 0) {
+      if (snapshot?.is_live !== false && liveSpot && liveSpot.price !== null && liveSpot.price > 0 && formattedAll.length > 0) {
         const lastBar = formattedAll[formattedAll.length - 1];
         lastBar.close = liveSpot.price;
         lastBar.high = Math.max(lastBar.high, liveSpot.price);
@@ -2211,7 +3031,6 @@ app.get('/api/klines', async (req, res) => {
         };
       });
 
-      // Only slice the last 40 bars AFTER indicators are warm-started accurately
       const klines = enriched.slice(-40);
       const finishedMs = Date.now();
       const exchangeTimeMs = liveSpot?.exchange_time_ms || finishedMs;
@@ -2220,7 +3039,7 @@ app.get('/api/klines', async (req, res) => {
         success: true,
         symbol,
         timeframe,
-        source: liveSpot ? `KuCoin Klines (${kucoinInterval}) + ${liveSpot.source}` : `KuCoin Klines (${kucoinInterval})`,
+        source: liveSpot && liveSpot.price !== null ? `${klineSourceLabel} + ${liveSpot.source}` : klineSourceLabel,
         is_live: true,
         fetch_latency_ms: fetchLatencyMs,
         exchange_time_ms: exchangeTimeMs,
@@ -2233,56 +3052,23 @@ app.get('/api/klines', async (req, res) => {
       return res.json(payload);
     }
 
-    // Fallback: anchored cleanly around latest cached/live spot if KuCoin klines unavailable
-    let spot = liveSpot?.price || (symbol.includes("ETH") ? 2060.0 : symbol.includes("SOL") ? 85.0 : 68300.0);
-    const now = Date.now();
-    const count = 40;
-    const decimals = 2;
-    let curr = spot * 0.998;
-    const klines = [];
-    const volatility = symbol.includes("BTC") ? 180 : (symbol.includes("ETH") ? 15 : 1.2);
-
-    for (let i = count - 1; i >= 0; i--) {
-      const timeMs = now - i * durationMs;
-      const timeStr = new Date(timeMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const delta = (Math.sin(i / 3) * 0.6) * volatility;
-      const open = parseFloat(curr.toFixed(decimals));
-      curr += delta;
-      if (i === 0) curr = spot;
-      const close = parseFloat(curr.toFixed(decimals));
-      const high = parseFloat((Math.max(open, close) + volatility * 0.25).toFixed(decimals));
-      const low = parseFloat((Math.min(open, close) - volatility * 0.25).toFixed(decimals));
-      const volume = Math.floor(1500 + Math.abs(Math.sin(i)) * 3000);
-
-      klines.push({
-        time: timeStr,
-        timestamp: timeMs,
-        open,
-        high,
-        low,
-        close,
-        volume,
-        bbUpper: parseFloat((close + volatility * 2).toFixed(decimals)),
-        bbMiddle: parseFloat(close.toFixed(decimals)),
-        bbLower: parseFloat((close - volatility * 2).toFixed(decimals)),
-        rsi: parseFloat((50 + Math.sin(i / 2) * 18).toFixed(1))
-      });
-    }
-
-    res.json({
-      success: true,
+    // Gap 1 Safety Fix: Never synthesize sine-wave candles or hardcoded prices when all live exchanges fail
+    return res.status(503).json({
+      success: false,
+      code: 'DATA_UNAVAILABLE',
       symbol,
       timeframe,
-      source: 'Offline Fallback',
+      source: 'DATA_UNAVAILABLE',
       is_live: false,
-      fetch_latency_ms: Math.max(1, Date.now() - t0),
-      exchange_time_ms: liveSpot?.exchange_time_ms || now,
-      last_candle_ts: now,
-      age_ms: liveSpot ? Math.max(0, now - liveSpot.exchange_time_ms) : 0,
-      klines
+      fetch_latency_ms: fetchLatencyMs,
+      exchange_time_ms: null,
+      last_candle_ts: null,
+      age_ms: null,
+      klines: [],
+      error: `Live klines unavailable from both Binance Spot and KuCoin for ${targetAsset} (${timeframe}). Synthetic candle fallback has been permanently removed.`
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || "Error generating klines" });
+    res.status(500).json({ success: false, code: 'DATA_UNAVAILABLE', error: err?.message || "Error fetching live klines" });
   }
 });
 
@@ -2473,14 +3259,14 @@ app.post('/api/session/killed-assets/brain-sync', async (req, res) => {
       const assetSignals = resolvedSignals.filter(s => s.asset === asset);
       const total = assetSignals.length;
       
-      let winRate = 0.65;
-      if (total > 0) {
-        const wins = assetSignals.filter(s => s.outcome === 'win').length;
-        winRate = wins / total;
-      } else {
-        winRate = 0.68 + (Math.random() * 0.12);
+      // Gap 1 Fix: Never fabricate randomized 68-80% win rates when 0 closed trades exist
+      if (total === 0) {
+        statsSummary.push(`⚪ **${asset}**: Win Rate N/A (0 closed trades — INSUFFICIENT_DATA, no synthetic win rate assigned)`);
+        continue;
       }
 
+      const wins = assetSignals.filter(s => s.outcome === 'win').length;
+      const winRate = wins / total;
       const winPercentage = Math.round(winRate * 100);
       const shouldKill = winRate < 0.55 || (currentSession === 'Low Liquidity / Holiday Session' && !["BTC/USDT", "ETH/USDT", "SOL/USDT"].includes(asset));
 
@@ -2600,43 +3386,61 @@ async function fetchRealCryptoKlines(
   vwapDistPct: number;
 }> {
   const { kucoinInterval } = mapTimeframeToKuCoin(interval);
+  const { binanceInterval } = mapTimeframeToBinance(interval);
   const upperSym = symbol.toUpperCase();
   const cleanSymbol = upperSym.includes("ETH") ? "ETH-USDT" : (upperSym.includes("SOL") ? "SOL-USDT" : "BTC-USDT");
   const targetAsset = upperSym.includes("ETH") ? "ETH/USDT" : (upperSym.includes("SOL") ? "SOL/USDT" : "BTC/USDT");
-  const url = `https://api.kucoin.com/api/v1/market/candles?type=${kucoinInterval}&symbol=${cleanSymbol}`;
 
-  const [json, snapshot] = await Promise.all([
-    safeExternalFetchJson<any>(url, 3200),
-    fetchLiveCryptoMarketSnapshot().catch(() => null)
-  ]);
-  const data = json.data as any[];
-  
-  if (!Array.isArray(data) || data.length < 26) {
-    throw new Error("Invalid klines response structure");
+  const snapshotPromise = fetchLiveCryptoMarketSnapshot().catch(() => null);
+  let opens: number[] = [];
+  let closes: number[] = [];
+  let highs: number[] = [];
+  let lows: number[] = [];
+  let volumes: number[] = [];
+  let turnovers: number[] = [];
+
+  // Primary: Live Public Binance Spot Klines (api.binance.com / data-api.binance.vision)
+  try {
+    const bnRes = await binanceLiveAdapter.getLiveKlines(targetAsset, binanceInterval, 140);
+    if (bnRes.bars.length >= 26) {
+      opens = bnRes.bars.map(b => b.open);
+      closes = bnRes.bars.map(b => b.close);
+      highs = bnRes.bars.map(b => b.high);
+      lows = bnRes.bars.map(b => b.low);
+      volumes = bnRes.bars.map(b => b.volume);
+      turnovers = bnRes.bars.map(b => b.quoteVolume);
+    }
+  } catch {
+    // Fall through to live KuCoin Klines
   }
 
-  // KuCoin returns data from newest to oldest. Reverse it to oldest -> newest.
-  const chronological = [...data].reverse();
+  // Secondary: Live Public KuCoin Klines
+  if (closes.length < 26) {
+    const url = `https://api.kucoin.com/api/v1/market/candles?type=${kucoinInterval}&symbol=${cleanSymbol}`;
+    const json = await safeExternalFetchJson<any>(url, 3200);
+    const data = json.data as any[];
+    if (!Array.isArray(data) || data.length < 26) {
+      throw new Error("DATA_UNAVAILABLE: Invalid klines response structure from Binance Spot and KuCoin");
+    }
+    const chronological = [...data].reverse();
+    opens = chronological.map(d => parseFloat(d[1]));
+    closes = chronological.map(d => parseFloat(d[2]));
+    highs = chronological.map(d => parseFloat(d[3]));
+    lows = chronological.map(d => parseFloat(d[4]));
+    volumes = chronological.map(d => parseFloat(d[5]) || 0);
+    turnovers = chronological.map(d => parseFloat(d[6]) || 0);
+  }
 
-  // KuCoin data format: [ "time", "open", "close", "high", "low", "volume", "turnover" ]
-  const opens = chronological.map(d => parseFloat(d[1]));
-  const closes = chronological.map(d => parseFloat(d[2]));
-  const highs = chronological.map(d => parseFloat(d[3]));
-  const lows = chronological.map(d => parseFloat(d[4]));
-  const volumes = chronological.map(d => parseFloat(d[5]) || 0);
-  const turnovers = chronological.map(d => parseFloat(d[6]) || 0);
+  const snapshot = await snapshotPromise;
 
-  // Sync latest bar close/high/low with real-time Spot exchange tick for zero candle-close lag
+  // Preserve closed OHLCV bars strictly immutable (never mutate historical closed bar highs/lows/closes with unclosed spot ticks)
   const liveSpot = snapshot?.prices.find(p => p.symbol === targetAsset);
-  if (liveSpot && liveSpot.price > 0) {
-    const lastIdx = closes.length - 1;
-    closes[lastIdx] = liveSpot.price;
-    highs[lastIdx] = Math.max(highs[lastIdx], liveSpot.price);
-    lows[lastIdx] = Math.min(lows[lastIdx], liveSpot.price);
-  }
-  const currentPrice = closes[closes.length - 1];
+  const currentPrice =
+    liveSpot && liveSpot.price !== null && liveSpot.price > 0
+      ? liveSpot.price
+      : closes[closes.length - 1];
   const lastOpen = opens[opens.length - 1] ?? closes[closes.length - 2] ?? currentPrice;
-  const lastCandleDir: 'BUY' | 'SELL' = currentPrice >= lastOpen ? 'BUY' : 'SELL';
+  const lastCandleDir: 'BUY' | 'SELL' = closes[closes.length - 1] >= lastOpen ? 'BUY' : 'SELL';
 
   // Extract custom PineScript / Strategy Lab parameters (or standard defaults)
   const rsiPeriod = Math.max(5, Math.min(35, Math.round(Number(customParams?.rsi_period) || 14)));
@@ -2737,7 +3541,10 @@ async function fetchRealCryptoKlines(
   };
 }
 
-// Phase 3 + Microstructure: Empirical Bayesian/Logistic ML Win Probability Calibrator
+// Persisted runtime Platt calibrator fitted by /api/model/retrain over settled trades
+let activePlattCalibrator: CalibratorModel | null = null;
+
+// Phase 3 + Microstructure: Empirical Bayesian / Platt ML Win Probability Calibrator
 function computeCalibratedWinProbability(params: {
   score: number;
   contraTotal: number;
@@ -2756,14 +3563,22 @@ function computeCalibratedWinProbability(params: {
     ? Math.min(0.78, Math.max(0.45, params.strategyWr))
     : 0.60;
 
-  // Deterministic logistic calibration combining confluence score, contradictions, strategy track record, sentiment & microstructure
-  const scoreEdge = ((params.score - 5.5) / 4.5) * 0.17; // +0% at 5.5 -> +17% at 10/10
+  // Deterministic logistic feature combination
+  const scoreEdge = ((params.score - 5.5) / 4.5) * 0.17;
   const contraPenalty = params.contraTotal * 0.075;
   const sentimentAdj = params.sentimentModulation * 0.025;
   const microAdj = Math.max(-0.035, Math.min(0.035, params.microEdge || 0));
-  const blended = historicalBase * 0.45 + stratPrior * 0.55 + scoreEdge + sentimentAdj + microAdj - contraPenalty;
+  const rawBlended = Math.min(0.92, Math.max(0.15, historicalBase * 0.45 + stratPrior * 0.55 + scoreEdge + sentimentAdj + microAdj - contraPenalty));
 
-  return parseFloat(Math.min(0.86, Math.max(0.38, blended)).toFixed(2));
+  // If operator has fitted a causal Platt calibrator over >=12 settled trades, apply real empirical calibration!
+  if (activePlattCalibrator && activePlattCalibrator.sampleCount >= 12) {
+    const calibrated = applyCalibrator(activePlattCalibrator, rawBlended);
+    if (Number.isFinite(calibrated)) {
+      return parseFloat(Math.min(0.90, Math.max(0.20, calibrated)).toFixed(3));
+    }
+  }
+
+  return parseFloat(Math.min(0.86, Math.max(0.38, rawBlended)).toFixed(3));
 }
 
 function inferStrategyTimeframe(strat?: TradingStrategy): string | null {
@@ -2913,7 +3728,168 @@ async function runLiveScannerCycle(options: { timeframe?: string; crypto_enabled
       Math.min(0.72, Number(sessionInfo.min_win_probability) || 0.58)
     );
 
-    for (let i = 0; i < shuffledAssets.length && i < maxAttempts; i++) {
+    // =========================================================================
+    // PRIMARY ENTRY AUTHORITY: Operator-Approved Genome v2 Champion (if active)
+    // Never falls back to conflicting legacy heuristics when a champion is active!
+    // =========================================================================
+    let approvedGenomeV2: HermesGenomeV2 | null = null;
+    let approvedGenomeV2ChampionId: string | null = null;
+    let approvedGenomeV2LiveEval: ReturnType<typeof evaluateGenomeV2LiveSignal> | null = null;
+    let effectiveTf = selectTf;
+
+    try {
+      const champ = quantDb.getActiveEvolutionChampion();
+      if (champ?.genome_v2_json) {
+        const parsed = JSON.parse(champ.genome_v2_json) as HermesGenomeV2;
+        if (validateGenomeV2(parsed).valid) {
+          approvedGenomeV2 = parsed;
+          approvedGenomeV2ChampionId = champ.champion_id;
+          const tfDisplayMap: Record<string, string> = {
+            '15m': '15 min',
+            '30m': '30 min',
+            '1h': '1 hour',
+            '2h': '2 hour',
+            '4h': '4 hour',
+          };
+          effectiveTf = tfDisplayMap[parsed.timeframe] || selectTf;
+        }
+      }
+    } catch (champErr: any) {
+      console.warn(`[Scanner Genome v2] Failed loading active champion JSON: ${champErr?.message ?? champErr}`);
+    }
+
+    if (approvedGenomeV2 && approvedGenomeV2ChampionId) {
+      logMessage(
+        `[Genome v2 Authority] Evaluating APPROVED_ACTIVE champion "${approvedGenomeV2.name}" (${approvedGenomeV2ChampionId}, TF=${approvedGenomeV2.timeframe}) across ${shuffledAssets.length} symbol(s)...`
+      );
+      const champTf = approvedGenomeV2.timeframe;
+      const champIntervalMs = getTimeframeMs(champTf);
+
+      for (const candAsset of shuffledAssets) {
+        attempts++;
+        const pendingOnAsset = state.signals.find(s => s.asset === candAsset && s.outcome === "pending");
+        if (pendingOnAsset) {
+          logMessage(`[Scanner Guard] Skipping ${candAsset} — Active trade #${pendingOnAsset.id} is still pending.`);
+          continue;
+        }
+
+        let dbBars = quantDb.getOhlcvBars(candAsset, champTf, 240);
+        if (dbBars.length < 40) {
+          try {
+            await syncTrackedSymbolsOhlcv({
+              quantDb,
+              binanceLiveAdapter,
+              timeframe: champTf,
+              limit: 240,
+            });
+            dbBars = quantDb.getOhlcvBars(candAsset, champTf, 240);
+          } catch {
+            // Proceed with local bars if sync fails
+          }
+        }
+        if (dbBars.length < 35) {
+          logMessage(`[Genome v2 Authority] Skipping ${candAsset} — insufficient closed ${champTf} bars (${dbBars.length}/35).`);
+          continue;
+        }
+
+        const verifiedCostCheck = resolveActiveVerifiedCostForSymbol(candAsset, Date.now());
+        const verifiedCostSchedule = toGenomeCostScheduleFromVerified(verifiedCostCheck);
+        if (!verifiedCostSchedule) {
+          logMessage(
+            `[Cost Schedule Gate] ⛔ Skipping ${candAsset} — no live-book verified cost schedule (${verifiedCostCheck.reasonCode}).`
+          );
+          continue;
+        }
+
+        const liveEval = evaluateGenomeV2LiveSignal({
+          symbol: candAsset,
+          genome: approvedGenomeV2,
+          bars: dbBars.map((b) => ({
+            ts_utc: b.ts_utc,
+            closeTimeMs: b.ts_utc + champIntervalMs,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+          })),
+          costSchedule: verifiedCostSchedule,
+          nowUtcMs: Date.now(),
+        });
+
+        if (liveEval.side === 'NONE') {
+          continue;
+        }
+
+        // Flip-Flop Guard still protects against immediate whipsaw reversals
+        const recentSignal = state.signals.find(s => {
+          const sigTime = new Date(s.timestamp).getTime();
+          return s.asset === candAsset && sigTime > tenMinsAgoMs;
+        });
+        if (recentSignal && recentSignal.direction !== liveEval.side) {
+          logMessage(`[Flip-Flop Guard] Genome v2 proposed ${liveEval.side} on ${candAsset} within 10m of ${recentSignal.direction}. Skipping.`);
+          continue;
+        }
+
+        const micro = await fetchAssetMicrostructure(candAsset).catch(() => null);
+        const latestBar = dbBars[dbBars.length - 1]!;
+        let spotPrice = latestBar.close;
+        try {
+          const snap = await fetchLiveCryptoMarketSnapshot(false);
+          const matched = snap.prices.find(p => p.symbol === candAsset);
+          if (matched?.price && matched.price > 0) spotPrice = matched.price;
+        } catch {
+          // Use latest closed bar close
+        }
+
+        qualifiedFound = true;
+        selectAsset = candAsset;
+        selectDirection = liveEval.side;
+        approvedGenomeV2LiveEval = liveEval;
+        currentPrice = spotPrice;
+        atr = liveEval.atr14 > 0 ? liveEval.atr14 : spotPrice * 0.004;
+        winProbability = parseFloat(Math.min(0.92, Math.max(0.45, liveEval.calibratedProb)).toFixed(3));
+        score = Math.min(10, Math.max(6, Math.round(5 + liveEval.rawConviction * 5)));
+        rsi = 50;
+        bbPos = 0.5;
+        contra_total = 0;
+        obImbalance = micro?.orderbook_imbalance ?? 0;
+        fundingRateBps = micro?.funding_rate_bps ?? 0;
+        openInterestUsd = micro?.open_interest_usd ?? 0;
+
+        logMessage(
+          `[Genome v2 Authority] 🎯 Champion "${approvedGenomeV2.name}" triggered ${selectAsset} ${selectDirection} (${effectiveTf}) @ $${currentPrice.toFixed(2)} | Calibrated Prob=${(winProbability * 100).toFixed(1)}% | HMM Stress=${(liveEval.hmmRegime.pStress * 100).toFixed(0)}% | PosScale=${liveEval.suggestedPositionScale.toFixed(2)}x | Regime=${liveEval.regime}`
+        );
+        break;
+      }
+
+      if (!qualifiedFound) {
+        logMessage(
+          `[Genome v2 Authority] Active champion "${approvedGenomeV2.name}" scanned ${attempts} symbol(s) on closed ${approvedGenomeV2.timeframe} bars — no entry condition triggered (legacy override disabled).`
+        );
+        state.engine_state.lastScanTime = new Date().toLocaleTimeString();
+        lastScanCompletedAtMs = Date.now();
+        return {
+          success: true,
+          signalTriggered: false,
+          activeChampionId: approvedGenomeV2ChampionId,
+          message: `Active Genome v2 champion (${approvedGenomeV2.name}) found no closed-bar entry setups.`,
+        };
+      }
+    } else if (serverEnv.HERMES_STRICT_GENOME_V2_ONLY) {
+      logMessage(
+        '[Genome v2 Strict Gate] ⛔ HERMES_STRICT_GENOME_V2_ONLY is enabled and no APPROVED_ACTIVE Genome v2 champion exists. Blocking legacy heuristic fallback.'
+      );
+      lastScanCompletedAtMs = Date.now();
+      return {
+        success: true,
+        signalTriggered: false,
+        reasonCode: 'STRICT_GENOME_V2_NO_APPROVED_CHAMPION',
+        message: 'Strict Genome v2 mode active: approve a Genome v2 champion before admitting live paper signals.',
+      };
+    }
+
+    for (let i = 0; !approvedGenomeV2 && i < shuffledAssets.length && i < maxAttempts; i++) {
       attempts++;
       const candAsset = shuffledAssets[i];
 
@@ -3217,7 +4193,9 @@ Decide objectively: set approve=true ONLY if indicator + orderbook/funding micro
       logMessage(`[Local Quant Gate] ✅ Deterministic confluence & contradiction guards passed for ${selectAsset} ${selectDirection} (${selectTf}).`);
     }
 
-    const rawAssignedStrat = selectedStrat
+    const rawAssignedStrat = approvedGenomeV2
+      ? approvedGenomeV2.name
+      : selectedStrat
       ? selectedStrat.name
       : activeStrats.length > 0
       ? activeStrats[0].name
@@ -3231,31 +4209,240 @@ Decide objectively: set approve=true ONLY if indicator + orderbook/funding micro
       "2 hour": "-2H",
       "4 hour": "-4H"
     };
-    const suffix = tfSuffixMap[selectTf] || "-15M";
+    const suffix = tfSuffixMap[effectiveTf] || "-15M";
     const baseStratName = rawAssignedStrat.replace(/-(1M|5M|15M|30M|60M|1H|2H|4H)$/i, "");
-    const assignedStrat = isPineStrat ? rawAssignedStrat : `${baseStratName}${suffix}`;
+    const assignedStrat = approvedGenomeV2 ? rawAssignedStrat : isPineStrat ? rawAssignedStrat : `${baseStratName}${suffix}`;
 
-    // Phase 2: Realistic Fixed-Expiry ATR Margin (1.2x ATR reference SL / 1.8x ATR reference TP, matching actual horizon volatility)
+    // Phase 2 + Tier 2: ATR Margin + Live HRP Portfolio Risk Multiplier + Unified Causal Signal Parity
     const generatedPrice = currentPrice;
     const baseAtrVal = atr > 0 ? atr : currentPrice * 0.004;
-    const slAtrMult = 1.2;
-    const tpAtrMult = 1.8;
-    const rrRatio = 1.5;
-    const positionSizePercent = parseFloat(Math.min(2.0, Math.max(0.8, 1.0 + (score - 6) * 0.2)).toFixed(1));
-    const slDistance = baseAtrVal * slAtrMult;
-    const tpDistance = baseAtrVal * tpAtrMult;
+    let slAtrMult = approvedGenomeV2 ? approvedGenomeV2.exitRisk.slAtrMult : 1.2;
+    let tpAtrMult = approvedGenomeV2 ? approvedGenomeV2.exitRisk.ptAtrMult : 1.8;
+    const rrRatio = Number((tpAtrMult / Math.max(0.1, slAtrMult)).toFixed(2));
+    const hrpTimeframe: BinanceLiveKlineInterval = approvedGenomeV2
+      ? (approvedGenomeV2.timeframe as BinanceLiveKlineInterval)
+      : mapTimeframeToBinance(effectiveTf).binanceInterval;
+    const hrpRisk = computeLiveHrpRiskMultiplier(selectAsset, hrpTimeframe);
+    if (!hrpRisk.entryAllowed || hrpRisk.multiplier <= 0) {
+      logMessage(`[HRP Risk Gate] ⛔ Blocked ${selectAsset} ${selectDirection}: ${hrpRisk.mode} (${hrpRisk.reasonCode}).`);
+      lastScanCompletedAtMs = Date.now();
+      return {
+        success: true,
+        signalTriggered: false,
+        reasonCode: 'HRP_BLOCKED',
+        hrpMode: hrpRisk.mode,
+        hrpReason: hrpRisk.reasonCode,
+        message: `HRP risk gate blocked entry for ${selectAsset}: ${hrpRisk.reasonCode}`,
+      };
+    }
+
+    const basePosSize = approvedGenomeV2LiveEval
+      ? Math.min(2.2, Math.max(0.5, 1.5 * approvedGenomeV2LiveEval.suggestedPositionScale))
+      : Math.min(2.0, Math.max(0.8, 1.0 + (score - 6) * 0.2));
+    const positionSizePercent = parseFloat(
+      Math.min(2.5, Math.max(0.4, basePosSize * hrpRisk.multiplier)).toFixed(2)
+    );
+    let slDistance = baseAtrVal * slAtrMult;
+    let tpDistance = baseAtrVal * tpAtrMult;
+
+    let unifiedQuantScore: number | null = approvedGenomeV2LiveEval
+      ? Number(approvedGenomeV2LiveEval.calibratedProb.toFixed(4))
+      : null;
+    let unifiedQuantSide: number | null = approvedGenomeV2LiveEval
+      ? approvedGenomeV2LiveEval.side === 'BUY'
+        ? 1
+        : approvedGenomeV2LiveEval.side === 'SELL'
+        ? -1
+        : 0
+      : null;
+    let activeGenomeV2: HermesGenomeV2 | null = approvedGenomeV2;
+    let activeGenomeV2ChampionId: string | null = approvedGenomeV2ChampionId;
+    let genomeV2VerticalBars: number | null = approvedGenomeV2
+      ? approvedGenomeV2.exitRisk.verticalHorizonBars
+      : null;
+
+    const nowMs = Date.now();
+    const { binanceInterval: canonicalTf, durationMs: tfDurationMs } = mapTimeframeToBinance(effectiveTf);
+
+    // P0 Fail-Closed Execution Cost Schedule Verification (NEVER fabricate UNVERIFIED_DEFAULT_SNAPSHOT)
+    const costCheck = resolveActiveVerifiedCostForSymbol(selectAsset, nowMs);
+    if (!costCheck.valid || !costCheck.snapshot) {
+      logMessage(
+        `[Cost Schedule Gate] ⛔ Blocked ${selectAsset} ${selectDirection}: live-book verified cost schedule required (${costCheck.reasonCode}).`
+      );
+      lastScanCompletedAtMs = Date.now();
+      return {
+        success: true,
+        signalTriggered: false,
+        reasonCode: 'COST_SCHEDULE_UNVERIFIED_BLOCKED',
+        costReasonCode: costCheck.reasonCode,
+        message: `Blocked ${selectAsset} signal: live-book verified execution cost schedule required (${costCheck.reasonCode}).`,
+      };
+    }
+    const entryCostSnapshot: EntryCostSnapshot = costCheck.snapshot;
+    const verifiedGenomeCostSchedule = toGenomeCostScheduleFromVerified(costCheck);
+
+    // P0 Fail-Closed Execution Cost Drift Halt
+    const costForensics = quantDb.getExecutionCostForensicsSummary(selectAsset, 100);
+    if (costForensics.hasActiveDriftAlert) {
+      logMessage(
+        `[Cost Drift Gate] ⛔ Blocked ${selectAsset} ${selectDirection}: active execution-cost drift halt (mean=${costForensics.meanDriftBps.toFixed(2)} bps, alerts=${costForensics.driftAlertCount}).`
+      );
+      lastScanCompletedAtMs = Date.now();
+      return {
+        success: true,
+        signalTriggered: false,
+        reasonCode: 'EXECUTION_COST_DRIFT_HALT',
+        message: `Blocked ${selectAsset} signal: execution cost drift alert active. Recalibrate verified cost schedule.`,
+      };
+    }
+
+    if (!approvedGenomeV2) {
+      try {
+        if (selectedStrat) {
+          activeGenomeV2 = upgradeLegacyParamsToGenomeV2({
+            id: selectedStrat.id,
+            name: selectedStrat.name,
+            timeframe: '15m',
+            params: selectedStrat.params as Record<string, unknown> | undefined,
+            weights: selectedStrat.weights as Record<string, unknown> | undefined,
+          });
+        }
+        const parityTf = activeGenomeV2?.timeframe ?? '15m';
+        const parityBars = quantDb.getOhlcvBars(selectAsset, parityTf, 200);
+        if (parityBars.length >= 35 && activeGenomeV2 && verifiedGenomeCostSchedule) {
+          const liveEval = evaluateGenomeV2LiveSignal({
+            symbol: selectAsset,
+            genome: activeGenomeV2,
+            bars: parityBars.map((b) => ({
+              ts_utc: b.ts_utc,
+              closeTimeMs: b.ts_utc + getTimeframeMs(parityTf),
+              open: b.open,
+              high: b.high,
+              low: b.low,
+              close: b.close,
+              volume: b.volume,
+            })),
+            costSchedule: verifiedGenomeCostSchedule,
+            nowUtcMs: nowMs,
+          });
+          unifiedQuantScore = Number(liveEval.calibratedProb.toFixed(4));
+          unifiedQuantSide = liveEval.side === 'BUY' ? 1 : liveEval.side === 'SELL' ? -1 : 0;
+        } else if (parityBars.length >= 25) {
+          const parityRes = computeCausalSignalSeries(
+            parityBars,
+            selectedStrat?.params as Record<string, unknown> | undefined,
+            selectedStrat?.weights as Record<string, unknown> | undefined
+          );
+          const lastIdx = parityBars.length - 1;
+          unifiedQuantScore = Number((parityRes.scores[lastIdx] ?? 0).toFixed(4));
+          unifiedQuantSide = parityRes.discreteSides[lastIdx] ?? 0;
+        }
+      } catch {
+        // Non-fatal parity telemetry
+      }
+    }
 
     const stopLossPrice = selectDirection === "BUY" ? generatedPrice - slDistance : generatedPrice + slDistance;
     const takeProfitPrice = selectDirection === "BUY" ? generatedPrice + tpDistance : generatedPrice - tpDistance;
 
-    const deepSignalCategory = score >= 8 && contra_total === 0
+    // Quant Intelligence 3.0 — Independent Hermes Sentinel Audit Gate (APPROVE / REJECT / DEFER)
+    const sentinelBars = quantDb.getOhlcvBars(selectAsset, canonicalTf, 120);
+    const sentinelLatestBar = sentinelBars.length > 0 ? sentinelBars[sentinelBars.length - 1] : null;
+    const activeChampRecord = quantDb.getActiveEvolutionChampion();
+    const sentinelAudit = evaluateHermesSentinel({
+      symbol: selectAsset,
+      side: selectDirection === 'SELL' ? 'SELL' : 'BUY',
+      timeframe: canonicalTf,
+      barIntervalMs: tfDurationMs,
+      entryPrice: generatedPrice,
+      takeProfitPrice,
+      stopLossPrice,
+      atr14: baseAtrVal,
+      calibratedWinProb: approvedGenomeV2LiveEval ? approvedGenomeV2LiveEval.calibratedProb : winProbability,
+      probabilityIsCalibrated: Boolean(approvedGenomeV2LiveEval) || Boolean(activePlattCalibrator),
+      closedBarsEvaluated: approvedGenomeV2LiveEval ? approvedGenomeV2LiveEval.closedBarsEvaluated : sentinelBars.length,
+      lastClosedBarTsUtc: approvedGenomeV2LiveEval
+        ? approvedGenomeV2LiveEval.lastClosedBarTsUtc
+        : sentinelLatestBar
+          ? sentinelLatestBar.ts_utc
+          : null,
+      nowUtcMs: nowMs,
+      costScheduleValid: costCheck.valid,
+      costScheduleReasonCode: costCheck.reasonCode,
+      calibratedFromLiveBook: Number(costCheck.row?.calibrated_from_live_book ?? 0) === 1,
+      takerFeeBps: entryCostSnapshot.takerFeeBps,
+      quotedSpreadBps: entryCostSnapshot.quotedSpreadBps,
+      advUsd: entryCostSnapshot.advUsd,
+      fundingRateBps8h: entryCostSnapshot.fundingRateBps8h,
+      hasActiveCostDriftAlert: costForensics.hasActiveDriftAlert,
+      meanCostDriftBps: costForensics.meanDriftBps,
+      regimeAllowed: approvedGenomeV2LiveEval ? approvedGenomeV2LiveEval.regimeAllowed : true,
+      hmmPStress: approvedGenomeV2LiveEval ? approvedGenomeV2LiveEval.hmmRegime.pStress : 0.15,
+      hrpEntryAllowed: hrpRisk.entryAllowed,
+      hrpMultiplier: hrpRisk.multiplier,
+      championApproved: Boolean(activeChampRecord),
+      championPbo: activeChampRecord ? Number(activeChampRecord.pbo) : null,
+      championDsr: activeChampRecord ? Number(activeChampRecord.dsr) : null,
+      proposedBySentinel: false,
+    });
+
+    if (sentinelAudit.verdict !== 'APPROVE') {
+      logMessage(`[Hermes Sentinel] ⛔ ${sentinelAudit.summary}`);
+      lastScanCompletedAtMs = Date.now();
+      return {
+        success: true,
+        signalTriggered: false,
+        reasonCode: sentinelAudit.verdict === 'REJECT' ? 'SENTINEL_REJECTED' : 'SENTINEL_DEFERRED',
+        sentinelAudit,
+        message: sentinelAudit.summary,
+      };
+    }
+
+    const deepSignalCategory = approvedGenomeV2
+      ? `GENOME V2 (${approvedGenomeV2.archetype})`
+      : score >= 8 && contra_total === 0
       ? "PURE CONFLUENCE SHOT"
       : (rsi <= rsiOversold || rsi >= rsiOverbought ? "EXTREME REVERSION" : "TREND CONTINUATION");
 
-    const nowMs = Date.now();
-    const resolveDelayMs = getExpiryDurationMs(selectTf);
+    const resolveDelayMs = genomeV2VerticalBars
+      ? genomeV2VerticalBars * tfDurationMs
+      : getExpiryDurationMs(effectiveTf);
     const expiresAtIso = new Date(nowMs + resolveDelayMs).toISOString();
-    const nextSignalId = state.signals.reduce((max, s) => Math.max(max, s.id), 0) + 1;
+    const entryCandleOpenTs = Math.floor(nowMs / tfDurationMs) * tfDurationMs - tfDurationMs;
+    const verticalExpiryOpenTs = entryCandleOpenTs + Math.max(tfDurationMs, resolveDelayMs);
+
+    const atomicCreate = quantDb.createSignalAtomically({
+      idempotencyKey: `scan:${selectAsset}:${canonicalTf}:${entryCandleOpenTs}:${selectDirection}:${assignedStrat}`,
+      accountId: V4_PAPER_ACCOUNT_ID,
+      symbol: selectAsset,
+      side: selectDirection === 'SELL' ? 'SELL' : 'BUY',
+      timeframe: canonicalTf,
+      strategyName: assignedStrat,
+      accountingModel: 'CLOSED_BAR_CLOSE',
+      entryCandleOpenTsUtc: entryCandleOpenTs,
+      verticalExpiryOpenTsUtc: verticalExpiryOpenTs,
+      entryPrice: parseFloat(generatedPrice.toFixed(2)),
+      ptPrice: parseFloat(takeProfitPrice.toFixed(2)),
+      slPrice: parseFloat(stopLossPrice.toFixed(2)),
+      baseRiskFraction: Math.max(0.005, Math.min(0.05, basePosSize / 100)),
+      effectiveHrpMultiplier: hrpRisk.multiplier,
+      entryCostSnapshot,
+      createdAtUtc: new Date(nowMs).toISOString(),
+    });
+
+    if (!atomicCreate.admitted || !atomicCreate.signal) {
+      logMessage(`[Exposure Gate] ⛔ Blocked ${selectAsset} ${selectDirection}: ${atomicCreate.reasonCode}.`);
+      lastScanCompletedAtMs = Date.now();
+      return {
+        success: true,
+        signalTriggered: false,
+        reasonCode: atomicCreate.reasonCode,
+        message: `Atomic exposure gate blocked signal for ${selectAsset}: ${atomicCreate.reasonCode}`,
+      };
+    }
+
+    const nextSignalId = atomicCreate.signal.signal_id;
 
     newSignal = {
       id: nextSignalId,
@@ -3263,12 +4450,25 @@ Decide objectively: set approve=true ONLY if indicator + orderbook/funding micro
       expires_at: expiresAtIso,
       asset: selectAsset,
       direction: selectDirection,
-      expiry: selectTf,
+      expiry: effectiveTf,
       price: parseFloat(generatedPrice.toFixed(2)),
       stop_loss: parseFloat(stopLossPrice.toFixed(2)),
       take_profit: parseFloat(takeProfitPrice.toFixed(2)),
       risk_reward: rrRatio,
       position_size: positionSizePercent,
+      hrp_risk_multiplier: hrpRisk.multiplier,
+      hrp_applied: hrpRisk.applied,
+      unified_quant_score: unifiedQuantScore,
+      unified_quant_side: unifiedQuantSide,
+      genome_v2_champion_id: activeGenomeV2ChampionId,
+      entry_atr: parseFloat(baseAtrVal.toFixed(4)),
+      trailing_activate_r: approvedGenomeV2?.exitRisk.trailingActivateR ?? 0,
+      trailing_atr_mult: approvedGenomeV2?.exitRisk.trailingAtrMult ?? 1.1,
+      breakeven_r: approvedGenomeV2?.exitRisk.breakevenR ?? 0,
+      peak_favorable_price: parseFloat(generatedPrice.toFixed(2)),
+      active_stop_loss: parseFloat(stopLossPrice.toFixed(2)),
+      breakeven_engaged: false,
+      trailing_engaged: false,
       outcome_5m: "pending",
       price_5m: undefined,
       rsi_val: parseFloat(rsi.toFixed(1)),
@@ -3358,25 +4558,108 @@ setInterval(() => {
   }
 }, 5000);
 
-// Phase 2: Persistent Expiry Sweeper (replaces volatile RAM setTimeout — survives restarts cleanly!)
+// Phase 2 + Triple-Barrier Live Sweeper: checks TP, SL, Breakeven, Trailing Stop, and Vertical Timeout every 5s!
 let isSweepingExpired = false;
 async function sweepExpiredPendingSignals() {
   if (isSweepingExpired) return;
   isSweepingExpired = true;
   try {
     const nowMs = Date.now();
-    const expiredPending = state.signals.filter(s => {
-      if (s.outcome !== "pending") return false;
-      const expMs = s.expires_at
-        ? new Date(s.expires_at).getTime()
-        : (new Date(s.timestamp).getTime() + getExpiryDurationMs(s.expiry));
-      return nowMs >= expMs;
-    });
-    for (const sig of expiredPending) {
-      await resolveSignal(sig.id);
+    const allPending = state.signals.filter(s => s.outcome === "pending");
+    if (allPending.length === 0) return;
+
+    const spotSnap = await fetchLiveCryptoMarketSnapshot(false).catch(() => null);
+    const spotBySym = new Map<string, number>();
+    if (spotSnap?.is_live) {
+      for (const p of spotSnap.prices) {
+        if (p.price && p.price > 0) spotBySym.set(p.symbol, p.price);
+      }
+    }
+
+    for (const sig of allPending) {
+      const expMs = sig.expires_at
+        ? new Date(sig.expires_at).getTime()
+        : (new Date(sig.timestamp).getTime() + getExpiryDurationMs(sig.expiry));
+      const spot = spotBySym.get(sig.asset);
+
+      // Live Triple-Barrier Intrabar / Spot Barrier Monitoring (TP, Breakeven, Trailing Stop, Stop Loss)
+      if (spot && spot > 0 && sig.price > 0) {
+        const isLong = sig.direction === 'BUY';
+        const initialSl = sig.stop_loss ?? (isLong ? sig.price * 0.99 : sig.price * 1.01);
+        const tp = sig.take_profit ?? (isLong ? sig.price * 1.015 : sig.price * 0.985);
+        const slDist = Math.abs(sig.price - initialSl);
+        const entryAtr = sig.entry_atr ?? sig.atr_val ?? slDist;
+        let peak = sig.peak_favorable_price ?? sig.price;
+        let activeSl = sig.active_stop_loss ?? initialSl;
+
+        if (isLong) {
+          if (spot > peak) {
+            peak = spot;
+            sig.peak_favorable_price = parseFloat(peak.toFixed(2));
+          }
+          if ((sig.breakeven_r ?? 0) > 0 && slDist > 0 && (peak - sig.price) >= slDist * (sig.breakeven_r ?? 0)) {
+            if (sig.price > activeSl) {
+              activeSl = sig.price;
+              sig.active_stop_loss = parseFloat(activeSl.toFixed(2));
+              sig.breakeven_engaged = true;
+            }
+          }
+          if ((sig.trailing_activate_r ?? 0) > 0 && slDist > 0 && (peak - sig.price) >= slDist * (sig.trailing_activate_r ?? 0)) {
+            const trailStop = peak - entryAtr * (sig.trailing_atr_mult ?? 1.1);
+            if (trailStop > activeSl) {
+              activeSl = trailStop;
+              sig.active_stop_loss = parseFloat(activeSl.toFixed(2));
+              sig.trailing_engaged = true;
+            }
+          }
+          // Conservative tie-breaking: check stop loss before take profit
+          if (spot <= activeSl) {
+            const reason = sig.trailing_engaged ? 'TRAILING_STOP' : sig.breakeven_engaged ? 'BREAKEVEN_STOP' : 'STOP_LOSS';
+            await resolveSignal(sig.id, { exitReason: reason, exitPrice: spot });
+            continue;
+          }
+          if (spot >= tp) {
+            await resolveSignal(sig.id, { exitReason: 'PROFIT_TAKE', exitPrice: spot });
+            continue;
+          }
+        } else {
+          if (spot < peak) {
+            peak = spot;
+            sig.peak_favorable_price = parseFloat(peak.toFixed(2));
+          }
+          if ((sig.breakeven_r ?? 0) > 0 && slDist > 0 && (sig.price - peak) >= slDist * (sig.breakeven_r ?? 0)) {
+            if (sig.price < activeSl) {
+              activeSl = sig.price;
+              sig.active_stop_loss = parseFloat(activeSl.toFixed(2));
+              sig.breakeven_engaged = true;
+            }
+          }
+          if ((sig.trailing_activate_r ?? 0) > 0 && slDist > 0 && (sig.price - peak) >= slDist * (sig.trailing_activate_r ?? 0)) {
+            const trailStop = peak + entryAtr * (sig.trailing_atr_mult ?? 1.1);
+            if (trailStop < activeSl) {
+              activeSl = trailStop;
+              sig.active_stop_loss = parseFloat(activeSl.toFixed(2));
+              sig.trailing_engaged = true;
+            }
+          }
+          if (spot >= activeSl) {
+            const reason = sig.trailing_engaged ? 'TRAILING_STOP' : sig.breakeven_engaged ? 'BREAKEVEN_STOP' : 'STOP_LOSS';
+            await resolveSignal(sig.id, { exitReason: reason, exitPrice: spot });
+            continue;
+          }
+          if (spot <= tp) {
+            await resolveSignal(sig.id, { exitReason: 'PROFIT_TAKE', exitPrice: spot });
+            continue;
+          }
+        }
+      }
+
+      if (nowMs >= expMs) {
+        await resolveSignal(sig.id, { exitReason: 'VERTICAL_TIMEOUT' });
+      }
     }
   } catch (err) {
-    console.warn("[Expiry Sweeper] Error resolving expired signals:", err);
+    console.warn("[Triple-Barrier Sweeper] Error resolving pending signals:", err);
   } finally {
     isSweepingExpired = false;
   }
@@ -3497,8 +4780,14 @@ async function computeTradePathForensics(
   };
 }
 
-// Helper to resolve pending signals against REAL exchange prices (Phase 2 + MFE/MAE Forensics)
-async function resolveSignal(id: number) {
+// Helper to resolve pending signals against REAL exchange prices with Triple-Barrier Exit Accounting
+async function resolveSignal(
+  id: number,
+  barrierOverride?: {
+    exitReason: 'PROFIT_TAKE' | 'STOP_LOSS' | 'TRAILING_STOP' | 'BREAKEVEN_STOP' | 'VERTICAL_TIMEOUT';
+    exitPrice?: number;
+  }
+) {
   const sigIndex = state.signals.findIndex(s => s.id === id);
   if (sigIndex === -1 || state.signals[sigIndex].outcome !== "pending") return;
 
@@ -3507,50 +4796,55 @@ async function resolveSignal(id: number) {
   const expiryMs = sig.expires_at
     ? new Date(sig.expires_at).getTime()
     : (entryMs + getExpiryDurationMs(sig.expiry));
-  const lagMs = Date.now() - expiryMs;
+  const nowResolveMs = Date.now();
+  const lagMs = Math.max(0, nowResolveMs - expiryMs);
+  const resolvedExitReason = barrierOverride?.exitReason ?? 'VERTICAL_TIMEOUT';
 
   let finalPrice = sig.price;
   let fetchSuccess = false;
   let executionLatencyMsg = "";
 
-  try {
-    // If trade expired > 90s ago (e.g. server was down), settle against actual KuCoin historical 1m close at expiryMs
-    if (lagMs > 90_000) {
-      const histClose = await fetchHistoricalCloseAtTimestamp(sig.asset, expiryMs);
-      if (histClose && histClose > 0) {
-        finalPrice = histClose;
-        fetchSuccess = true;
+  if (barrierOverride?.exitPrice && barrierOverride.exitPrice > 0) {
+    finalPrice = barrierOverride.exitPrice;
+    fetchSuccess = true;
+  } else {
+    try {
+      // If trade expired > 90s ago (e.g. server was down), settle against actual KuCoin historical 1m close at expiryMs
+      if (lagMs > 90_000) {
+        const histClose = await fetchHistoricalCloseAtTimestamp(sig.asset, expiryMs);
+        if (histClose && histClose > 0) {
+          finalPrice = histClose;
+          fetchSuccess = true;
+        }
       }
-    }
-    if (!fetchSuccess) {
-      const snapshot = await fetchLiveCryptoMarketSnapshot(true);
-      const matchedSpot = snapshot.prices.find(p => p.symbol === sig.asset);
-      if (matchedSpot && snapshot.is_live && matchedSpot.price > 0) {
-        finalPrice = matchedSpot.price;
-        fetchSuccess = true;
-      } else {
-        const klines = await fetchRealCryptoKlines(sig.asset, sig.expiry);
-        finalPrice = klines.currentPrice;
-        fetchSuccess = true;
+      if (!fetchSuccess) {
+        const snapshot = await fetchLiveCryptoMarketSnapshot(true);
+        const matchedSpot = snapshot.prices.find(p => p.symbol === sig.asset);
+        if (matchedSpot && snapshot.is_live && matchedSpot.price !== null && matchedSpot.price > 0) {
+          finalPrice = matchedSpot.price;
+          fetchSuccess = true;
+        } else {
+          const klines = await fetchRealCryptoKlines(sig.asset, sig.expiry);
+          finalPrice = klines.currentPrice;
+          fetchSuccess = true;
+        }
       }
+    } catch (err) {
+      console.warn(`[Resolve Signal] Exchange price lookup failed for ${sig.asset}:`, err);
     }
-  } catch (err) {
-    console.warn(`[Resolve Signal] Exchange price lookup failed for ${sig.asset}:`, err);
   }
 
-  let win = false;
-  if (fetchSuccess) {
-    win = sig.direction === "BUY" ? finalPrice > sig.price : finalPrice < sig.price;
-    const priceDiff = finalPrice - sig.price;
-    const pctMove = sig.price > 0 ? ((priceDiff / sig.price) * 100).toFixed(3) : '0.000';
-    executionLatencyMsg = `Settled @ real exchange price $${finalPrice.toFixed(2)} vs Entry $${sig.price.toFixed(2)} (${priceDiff >= 0 ? '+' : ''}${pctMove}%) — ${lagMs > 90_000 ? 'Historical 1m Close' : 'Live Spot'}.`;
-  } else {
-    // Only if BOTH KuCoin and Coinbase are completely unreachable: unbiased 50/50 fallback (never inflated!)
-    win = Math.random() < 0.5;
-    const delta = (sig.atr_val || 1.5) * 0.25;
-    finalPrice = sig.direction === "BUY" ? (win ? sig.price + delta : sig.price - delta) : (win ? sig.price - delta : sig.price + delta);
-    executionLatencyMsg = `OFFLINE_ESTIMATE @ $${finalPrice.toFixed(2)} (exchange unreachable).`;
+  // Stage 4A MP5: Never settle via 50/50 coin-flip fallback when real exchange prices are unavailable
+  if (!fetchSuccess) {
+    logMessage(`[Resolve Signal] Trade #${sig.id} (${sig.asset}) kept pending: QUOTE_UNAVAILABLE from real exchanges.`);
+    return;
   }
+
+  const signedMove = sig.direction === "BUY" ? finalPrice - sig.price : sig.price - finalPrice;
+  const win = signedMove > 0;
+  const priceDiff = finalPrice - sig.price;
+  const pctMove = sig.price > 0 ? ((priceDiff / sig.price) * 100).toFixed(3) : '0.000';
+  executionLatencyMsg = `Settled [${resolvedExitReason}] @ $${finalPrice.toFixed(2)} vs Entry $${sig.price.toFixed(2)} (${priceDiff >= 0 ? '+' : ''}${pctMove}%).`;
 
   // Compute real MFE / MAE path forensics across trade lifetime
   const forensics = await computeTradePathForensics(
@@ -3559,25 +4853,92 @@ async function resolveSignal(id: number) {
     sig.price,
     finalPrice,
     entryMs,
-    expiryMs,
+    Math.min(expiryMs, nowResolveMs),
     win
   );
 
   sig.outcome = win ? "win" : "loss";
-  
-  // Fixed-expiry payout accounting (88% payout on risk unit)
+  sig.exit_reason = resolvedExitReason;
+
+  // Real Triple-Barrier R-multiple accounting (proportional to real price move vs risk distance, capped safely)
   const riskAmount = sig.position_size || 1.5;
-  const binaryPayoutRatio = 0.88;
-  sig.actual_payout = win ? parseFloat((riskAmount * binaryPayoutRatio).toFixed(2)) : -riskAmount;
-  
+  const initialSlDist = sig.stop_loss ? Math.abs(sig.price - sig.stop_loss) : 0;
+  if (initialSlDist > 1e-9) {
+    const realizedR = Math.max(-1.5, Math.min(4.0, signedMove / initialSlDist));
+    sig.actual_payout = parseFloat((riskAmount * realizedR).toFixed(2));
+  } else {
+    sig.actual_payout = win ? parseFloat((riskAmount * 0.88).toFixed(2)) : -riskAmount;
+  }
+
   sig.outcome_5m = win ? "win" : "loss";
   sig.price_5m = parseFloat(finalPrice.toFixed(2));
   sig.mfe_pct = forensics.mfe_pct;
   sig.mae_pct = forensics.mae_pct;
   sig.exit_margin_pct = forensics.exit_margin_pct;
   sig.path_diagnosis = forensics.path_diagnosis;
-  sig.recorded_at = new Date().toISOString();
+  sig.recorded_at = new Date(nowResolveMs).toISOString();
   executionLatencyMsg += ` Forensics: MFE +${forensics.mfe_pct}% / MAE ${forensics.mae_pct}% [${forensics.path_diagnosis}].`;
+
+  // Tier 3C: Atomic SQLite settlement (signal_lifecycle_events + signal_records + ledger_entries + execution_cost_forensics)
+  try {
+    const v4Record = quantDb.getSignalRecordById(sig.id);
+    if (v4Record && v4Record.status === 'PENDING') {
+      let exitBook: { bid: number; ask: number; observedAtUtcMs: number } | null = null;
+      try {
+        const book = await binanceLiveAdapter.getBookTicker(sig.asset);
+        if (
+          Number.isFinite(book.bidPrice) &&
+          Number.isFinite(book.askPrice) &&
+          book.bidPrice > 0 &&
+          book.askPrice >= book.bidPrice
+        ) {
+          exitBook = {
+            bid: book.bidPrice,
+            ask: book.askPrice,
+            observedAtUtcMs: Date.now(),
+          };
+        }
+      } catch {
+        // Explicit fallback to FROZEN_SCHEDULE_ESTIMATE inside computeClosedBarSettlement
+        exitBook = null;
+      }
+
+      const dbExitReason: 'PROFIT_TAKE' | 'STOP_LOSS' | 'VERTICAL_TIMEOUT' =
+        resolvedExitReason === 'PROFIT_TAKE'
+          ? 'PROFIT_TAKE'
+          : resolvedExitReason === 'VERTICAL_TIMEOUT'
+          ? 'VERTICAL_TIMEOUT'
+          : win
+          ? 'PROFIT_TAKE'
+          : 'STOP_LOSS';
+
+      const settled = quantDb.settleSignalAtomically({
+        signalId: v4Record.signal_id,
+        idempotencyKey: `settle:${v4Record.signal_id}:${resolvedExitReason}:${Math.floor(nowResolveMs / 1000)}`,
+        exitReason: dbExitReason,
+        exitCandleOpenTsUtc: Math.min(expiryMs, nowResolveMs),
+        settledAtUtc: sig.recorded_at,
+        initialAccountEquityMicro: DEFAULT_V4_STARTING_EQUITY_MICRO,
+        closedBarInput: {
+          accountingModel: 'CLOSED_BAR_CLOSE',
+          mode: 'LIVE_PAPER',
+          exitPrice: finalPrice,
+          entryBarCloseTsMs: entryMs,
+          exitBarCloseTsMs: nowResolveMs,
+          exitBook,
+          settlementLagMs: resolvedExitReason === 'VERTICAL_TIMEOUT' ? lagMs : 0,
+        },
+      });
+
+      if (settled.accounting?.driftAlert) {
+        logMessage(
+          `[Cost Forensics Alert] ⚠️ Signal #${sig.id} (${sig.asset}) cost drift +${settled.accounting.costDriftBps.toFixed(2)} bps exceeded modeled ${settled.accounting.modeledRoundTripBps.toFixed(2)} bps.`
+        );
+      }
+    }
+  } catch (forensicsErr) {
+    console.warn(`[Atomic Settlement] Settlement transaction error for signal #${sig.id}:`, forensicsErr);
+  }
 
   // Update total performance metrics
   recalculatePerformance();
@@ -3591,8 +4952,8 @@ async function resolveSignal(id: number) {
     }
   }
 
-  // If auto-evolve is active, evolve either the Individual Solo Pine strategy (in strict isolation) or the general pool
-  if (state.auto_evolve_active) {
+  // Stage 4A MP5: Suspend post-settlement autonomous evolution hooks
+  if (state.auto_evolve_active && !isStage4AMutationSuspensionActive()) {
     const cleanSigStrat = (sig.strategy_name || "").replace(/-(1M|5M|15M|30M|60M)$/i, "").trim();
     const matchedPineStrat = state.strategies.find(
       s => (s.isolated_lineage || Boolean(s.pine_source)) &&
@@ -3610,7 +4971,7 @@ async function resolveSignal(id: number) {
   }
   
   logMessage(`[Engine Outcome] Trade #${sig.id} Resolved (${sig.asset} ${sig.direction} ${sig.expiry}): ${win ? `✅ WIN (+${sig.actual_payout.toFixed(2)}%)` : `❌ LOSS (-${Math.abs(sig.actual_payout).toFixed(2)}%)`}. ${executionLatencyMsg}`);
-  saveStateToDisk();
+  if (!isStage4AMutationSuspensionActive()) saveStateToDisk();
 
   // Autonomously run AI Analyst post-mortem & sync Cognitive Core with Gemini tab
   runAiAnalystAudit('auto', false).catch(err => {
@@ -3972,13 +5333,13 @@ app.post('/api/analyst/analyze', async (req, res) => {
   }
 });
 
-// 4. Optimize Adaptive Thresholds
+// 4. Optimize Adaptive Thresholds (Expectancy & Profit-Factor Aware)
 app.post('/api/thresholds/optimize', (req, res) => {
-  logMessage(`[Thresholds] Running adaptive optimizer on recent 20-trade outcomes...`);
-  
+  logMessage(`[Thresholds] Running expectancy-aware adaptive optimizer on recent 20-trade outcomes...`);
+
   const completed = state.signals.filter(s => s.outcome === "win" || s.outcome === "loss");
   const recent20 = completed.slice(0, 20);
-  
+
   if (recent20.length < 5) {
     logMessage(`[Thresholds] Optimization skipped. Insufficient completed trades (requires at least 5, current: ${recent20.length})`);
     return res.json({ success: false, message: "Insufficient trades to optimize." });
@@ -3986,7 +5347,11 @@ app.post('/api/thresholds/optimize', (req, res) => {
 
   const wins = recent20.filter(s => s.outcome === "win");
   const winRate = wins.length / recent20.length;
-  
+  const grossWin = recent20.filter(s => s.actual_payout > 0).reduce((a, s) => a + s.actual_payout, 0);
+  const grossLoss = Math.abs(recent20.filter(s => s.actual_payout < 0).reduce((a, s) => a + s.actual_payout, 0));
+  const profitFactor = grossLoss > 1e-9 ? grossWin / grossLoss : grossWin > 0 ? 3.0 : 0;
+  const meanExpectancy = (grossWin - grossLoss) / recent20.length;
+
   const oldScore = state.current_thresholds.min_score;
   const oldProb = state.current_thresholds.min_win_probability;
   let newScore = oldScore;
@@ -3996,32 +5361,30 @@ app.post('/api/thresholds/optimize', (req, res) => {
   let oldVal = 0;
   let newVal = 0;
 
-  if (winRate < 0.60) {
-    // Underperforming, raise thresholds to protect capital
-    newProb = parseFloat(Math.min(0.75, oldProb + 0.03).toFixed(2));
+  if (meanExpectancy < 0 || profitFactor < 1.05) {
+    // Negative expectancy or sub-breakeven profit factor: tighten filters to protect capital
+    newProb = parseFloat(Math.min(0.78, oldProb + 0.03).toFixed(2));
     newScore = Math.min(8, oldScore + 1);
     paramName = "min_win_probability";
     oldVal = oldProb;
     newVal = newProb;
-    reason = `Win rate fell to ${(winRate * 100).toFixed(1)}%. Raised ML confidence floor from ${(oldProb*100).toFixed(0)}% to ${(newProb*100).toFixed(0)}% to filter market noise.`;
-  } else if (winRate > 0.72) {
-    // Overperforming, lower thresholds slightly to capture more opportunities
-    newProb = parseFloat(Math.max(0.60, oldProb - 0.02).toFixed(2));
+    reason = `Expectancy (${meanExpectancy.toFixed(2)}%/trade, PF ${profitFactor.toFixed(2)}, WR ${(winRate * 100).toFixed(1)}%) underperforming. Raised ML floor from ${(oldProb * 100).toFixed(0)}% to ${(newProb * 100).toFixed(0)}% and score to ${newScore}/10.`;
+  } else if (meanExpectancy > 0.35 && profitFactor >= 1.55) {
+    // Strong positive expectancy & PF: slightly relax filters to capture more edge (even for high-R:R trend strategies)
+    newProb = parseFloat(Math.max(0.56, oldProb - 0.02).toFixed(2));
     newScore = Math.max(5, oldScore - 1);
     paramName = "min_win_probability";
     oldVal = oldProb;
     newVal = newProb;
-    reason = `Win rate is strong at ${(winRate * 100).toFixed(1)}%. Relaxed probability floor slightly from ${(oldProb*100).toFixed(0)}% to ${(newProb*100).toFixed(0)}% to increase signal throughput.`;
+    reason = `Strong expectancy (+${meanExpectancy.toFixed(2)}%/trade, PF ${profitFactor.toFixed(2)}, WR ${(winRate * 100).toFixed(1)}%). Relaxed ML floor from ${(oldProb * 100).toFixed(0)}% to ${(newProb * 100).toFixed(0)}%.`;
   } else {
-    // Balanced, adjust standard deviations or rsi bounds slightly
-    reason = `Win rate is stable at ${(winRate * 100).toFixed(1)}%. Current thresholds (${(oldProb*100).toFixed(0)}% ML, ${oldScore} indicator score) are optimal.`;
+    reason = `Healthy positive expectancy (+${meanExpectancy.toFixed(2)}%/trade, PF ${profitFactor.toFixed(2)}, WR ${(winRate * 100).toFixed(1)}%). Current thresholds (${(oldProb * 100).toFixed(0)}% ML, ${oldScore}/10 score) are balanced.`;
   }
 
   if (newProb !== oldProb || newScore !== oldScore) {
     state.current_thresholds.min_win_probability = newProb;
     state.current_thresholds.min_score = newScore;
-    
-    // Log threshold change in DB
+
     const newChange: AdaptiveThreshold = {
       id: state.adaptive_thresholds.length + 1,
       timestamp: new Date().toISOString(),
@@ -4040,14 +5403,30 @@ app.post('/api/thresholds/optimize', (req, res) => {
   res.json({
     success: true,
     thresholds: state.current_thresholds,
+    metrics: {
+      winRate: Number(winRate.toFixed(4)),
+      profitFactor: Number(profitFactor.toFixed(3)),
+      meanExpectancy: Number(meanExpectancy.toFixed(4)),
+    },
     optimizationLogs: reason
   });
 });
 
-// 4.5. Update Thresholds Manually
-app.post('/api/thresholds/update', (req, res) => {
-  const { min_score, min_win_probability, bb_buffer, rsi_zone, execution_latency, broker_slippage_pips } = req.body;
-  
+const thresholdUpdateSchema = z
+  .object({
+    min_score: z.coerce.number().int().min(3).max(10).optional(),
+    min_win_probability: z.coerce.number().min(0.45).max(0.92).optional(),
+    bb_buffer: z.coerce.number().min(0.05).max(0.5).optional(),
+    rsi_zone: z.coerce.number().min(0.5).max(2.0).optional(),
+    execution_latency: z.coerce.number().int().min(20).max(5000).optional(),
+    broker_slippage_pips: z.coerce.number().min(0).max(50).optional(),
+  })
+  .strict();
+
+// 4.5. Update Thresholds Manually (Strict Zod Validated)
+app.post('/api/thresholds/update', validateBody(thresholdUpdateSchema), (req, res) => {
+  const { min_score, min_win_probability, bb_buffer, rsi_zone, execution_latency, broker_slippage_pips } = req.body as z.infer<typeof thresholdUpdateSchema>;
+
   const oldScore = state.current_thresholds.min_score;
   const oldProb = state.current_thresholds.min_win_probability;
   const oldBB = state.current_thresholds.bb_buffer;
@@ -4055,14 +5434,13 @@ app.post('/api/thresholds/update', (req, res) => {
   const oldLatency = state.current_thresholds.execution_latency || 350;
   const oldSlippage = state.current_thresholds.broker_slippage_pips || 0.4;
 
-  state.current_thresholds.min_score = min_score !== undefined ? parseInt(min_score, 10) : oldScore;
-  state.current_thresholds.min_win_probability = min_win_probability !== undefined ? parseFloat(min_win_probability) : oldProb;
-  state.current_thresholds.bb_buffer = bb_buffer !== undefined ? parseFloat(bb_buffer) : oldBB;
-  state.current_thresholds.rsi_zone = rsi_zone !== undefined ? parseInt(rsi_zone, 10) : oldRsi;
-  state.current_thresholds.execution_latency = execution_latency !== undefined ? parseInt(execution_latency, 10) : oldLatency;
-  state.current_thresholds.broker_slippage_pips = broker_slippage_pips !== undefined ? parseFloat(broker_slippage_pips) : oldSlippage;
+  state.current_thresholds.min_score = min_score !== undefined ? min_score : oldScore;
+  state.current_thresholds.min_win_probability = min_win_probability !== undefined ? Number(min_win_probability.toFixed(3)) : oldProb;
+  state.current_thresholds.bb_buffer = bb_buffer !== undefined ? Number(bb_buffer.toFixed(3)) : oldBB;
+  state.current_thresholds.rsi_zone = rsi_zone !== undefined ? Number(rsi_zone.toFixed(2)) : oldRsi;
+  state.current_thresholds.execution_latency = execution_latency !== undefined ? execution_latency : oldLatency;
+  state.current_thresholds.broker_slippage_pips = broker_slippage_pips !== undefined ? Number(broker_slippage_pips.toFixed(3)) : oldSlippage;
 
-  // Log manual tuning changes in DB
   const changedParams: string[] = [];
   if (state.current_thresholds.min_score !== oldScore) changedParams.push(`Min Score: ${oldScore} -> ${state.current_thresholds.min_score}`);
   if (state.current_thresholds.min_win_probability !== oldProb) changedParams.push(`Min Prob: ${oldProb} -> ${state.current_thresholds.min_win_probability}`);
@@ -4082,8 +5460,7 @@ app.post('/api/thresholds/update', (req, res) => {
       reason
     };
     state.adaptive_thresholds.unshift(newChange);
-    
-    // Add to engine logs
+
     const logStr = `[${new Date().toLocaleTimeString()}] [Thresholds] ${reason}`;
     state.logs.unshift(logStr);
     if (state.logs.length > 100) state.logs.pop();
@@ -4096,9 +5473,9 @@ app.post('/api/thresholds/update', (req, res) => {
   });
 });
 
-// 5. Retrain ML Model (Phase 3: Empirical Out-of-Sample Calibration from Resolved Signals)
+// 5. Retrain ML Model (Real Causal Platt Probability Calibrator over Settled Trades)
 app.post('/api/model/retrain', (req, res) => {
-  logMessage(`[Model Training] Computing empirical calibration metrics from resolved Signal DB ledger...`);
+  logMessage(`[Model Training] Fitting causal Platt probability calibrator on resolved Signal DB ledger...`);
 
   const completedSignals = state.signals.filter(s => s.outcome === "win" || s.outcome === "loss");
   const completedCount = completedSignals.length;
@@ -4110,19 +5487,40 @@ app.post('/api/model/retrain', (req, res) => {
   let newRecall = 0.56;
   let newF1 = 0.56;
   let newAuc = 0.58;
+  let plattFitted = false;
 
   if (completedCount >= 5) {
-    // Evaluate empirical classification metrics using the active ML win-probability decision boundary
-    const decisionCut = Math.min(0.68, Math.max(0.55, (state.current_thresholds.min_win_probability || 0.72) - 0.05));
+    const rawScores = completedSignals.map(s =>
+      typeof s.win_probability === 'number' && Number.isFinite(s.win_probability)
+        ? s.win_probability
+        : Math.min(0.9, Math.max(0.1, (s.score || 5) / 10))
+    );
+    const labels: Array<0 | 1> = completedSignals.map((s): 0 | 1 => (s.outcome === 'win' ? 1 : 0));
+
+    // Fit real Platt / safe probability calibrator when >= 12 settled trades are available
+    if (completedCount >= 12) {
+      const fitted = fitSafeCalibrator({
+        rawScoresOrProbs: rawScores,
+        labels,
+        preferredMethod: 'PLATT',
+        inputsAreProbabilities: true,
+      });
+      activePlattCalibrator = fitted;
+      plattFitted = true;
+    }
+
+    const decisionCut = Math.min(0.68, Math.max(0.52, (state.current_thresholds.min_win_probability || 0.65) - 0.05));
     let tp = 0;
     let fp = 0;
     let tn = 0;
     let fn = 0;
 
-    for (const sig of completedSignals) {
-      const prob = typeof sig.win_probability === 'number' ? sig.win_probability : 0.55;
+    for (let i = 0; i < completedSignals.length; i++) {
+      const prob = activePlattCalibrator
+        ? applyCalibrator(activePlattCalibrator, rawScores[i]!)
+        : rawScores[i]!;
       const predWin = prob >= decisionCut;
-      const actualWin = sig.outcome === "win";
+      const actualWin = labels[i] === 1;
       if (predWin && actualWin) tp++;
       else if (predWin && !actualWin) fp++;
       else if (!predWin && !actualWin) tn++;
@@ -4134,7 +5532,6 @@ app.post('/api/model/retrain', (req, res) => {
     const rawRec = tp + fn > 0 ? tp / (tp + fn) : rawAcc;
     const rawF1 = (rawPrec + rawRec) > 0 ? (2 * rawPrec * rawRec) / (rawPrec + rawRec) : 0;
 
-    // Empirical pairwise concordant ROC-AUC across win vs loss signals
     const winScores = completedSignals
       .filter(s => s.outcome === "win")
       .map(s => (s.win_probability || 0.5) + (s.score || 5) * 0.01);
@@ -4155,15 +5552,14 @@ app.post('/api/model/retrain', (req, res) => {
       empiricalAuc = concordant / totalPairs;
     }
 
-    // Laplace-shrinkage toward 0.55 prior for small samples (< 20 trades) to prevent 100% overfitting illusion
     const weight = Math.min(1, completedCount / 20);
     newAccuracy = parseFloat((rawAcc * weight + 0.56 * (1 - weight)).toFixed(3));
     newPrecision = parseFloat((rawPrec * weight + 0.56 * (1 - weight)).toFixed(3));
     newRecall = parseFloat((rawRec * weight + 0.56 * (1 - weight)).toFixed(3));
     newF1 = parseFloat((rawF1 * weight + 0.56 * (1 - weight)).toFixed(3));
-    newAuc = parseFloat(Math.min(0.92, Math.max(0.40, empiricalAuc * weight + 0.58 * (1 - weight))).toFixed(3));
+    newAuc = parseFloat(Math.min(0.95, Math.max(0.40, empiricalAuc * weight + 0.58 * (1 - weight))).toFixed(3));
 
-    logMessage(`[Model Training] Calibrated v${newVer}.0 on ${completedCount} real closed trades (TP:${tp} FP:${fp} TN:${tn} FN:${fn}) -> Acc ${(newAccuracy * 100).toFixed(1)}%, F1 ${newF1.toFixed(3)}, AUC ${newAuc.toFixed(3)}.`);
+    logMessage(`[Model Training] ${plattFitted ? 'Fitted live Platt Calibrator' : 'Evaluated calibration'} v${newVer}.0 on ${completedCount} settled trades (TP:${tp} FP:${fp} TN:${tn} FN:${fn}) -> Acc ${(newAccuracy * 100).toFixed(1)}%, F1 ${newF1.toFixed(3)}, AUC ${newAuc.toFixed(3)}.`);
   } else {
     logMessage(`[Model Training] Only ${completedCount} closed trade(s) in ledger (< 5 minimum). Recording honest prior baseline for v${newVer}.0.`);
   }
@@ -4178,7 +5574,7 @@ app.post('/api/model/retrain', (req, res) => {
     f1: newF1,
     auc: newAuc,
     sample_count: completedCount,
-    features_used: ["wilder_rsi", "bb_position", "atr_14", "ema_spread_atr", "contra_total", "session_regime", "sentiment_fng"]
+    features_used: ["platt_calibrator", "wilder_rsi", "bb_position", "atr_14", "ema_spread_atr", "contra_total", "hmm_regime", "sentiment_fng"]
   };
 
   state.model_versions.unshift(newModel);
@@ -4187,7 +5583,12 @@ app.post('/api/model/retrain', (req, res) => {
   }
 
   saveStateToDisk();
-  res.json({ success: true, model: newModel });
+  res.json({
+    success: true,
+    model: newModel,
+    plattCalibratorActive: plattFitted,
+    calibratorKind: activePlattCalibrator?.method ?? null,
+  });
 });
 
 // 6. Multi-Intellect Strategy Evolution & Optimization Engine
@@ -4454,6 +5855,7 @@ async function runIntellectGuidedEvolutionStep(triggerMode: 'manual' | 'auto' = 
 // 6. Evolve/Generate New Strategy (Intellect-Guided Genetic Algorithm + Live Benchmark)
 app.post('/api/strategies/evolve', async (req, res) => {
   try {
+    assertMutationAllowed('MP7_ROUTE_STRATEGIES_EVOLVE');
     logMessage(`[Strategy Evolve] Running Multi-Intellect genetic crossover & live KuCoin candle benchmark...`);
     const { newStrategy, intellectReport } = await runIntellectGuidedEvolutionStep('manual');
     res.json({
@@ -4464,6 +5866,9 @@ app.post('/api/strategies/evolve', async (req, res) => {
       thresholds: state.current_thresholds
     });
   } catch (err: any) {
+    if (err instanceof Stage4AGuardError) {
+      return res.status(403).json({ success: false, code: err.code, error: err.message });
+    }
     console.error("Failed to evolve strategy:", err);
     res.status(500).json({ error: err?.message || "Failed to evolve strategy" });
   }
@@ -4472,6 +5877,7 @@ app.post('/api/strategies/evolve', async (req, res) => {
 // 6.5. Auto-Evolve Configuration & Programmatic Genetic Stepper
 app.post('/api/strategies/auto-evolve', async (req, res) => {
   try {
+    assertMutationAllowed('MP6_ROUTE_AUTO_EVOLVE');
     const { enabled } = req.body;
     state.auto_evolve_active = !!enabled;
     logMessage(`[Auto-Evolve Config] Auto-Evolve for Accuracy toggled: ${state.auto_evolve_active ? 'ENABLED' : 'DISABLED'}`);
@@ -4491,29 +5897,34 @@ app.post('/api/strategies/auto-evolve', async (req, res) => {
       thresholds: state.current_thresholds
     });
   } catch (err: any) {
+    if (err instanceof Stage4AGuardError) {
+      return res.status(403).json({ success: false, code: err.code, error: err.message });
+    }
     res.status(500).json({ error: err?.message || "Failed to toggle auto-evolve" });
   }
 });
 
-// Background autonomous cycle: evolves Isolated Solo Pine Scripts (individually), general pool, & keeps AI Analyst synced
-setInterval(async () => {
-  if (!state.auto_evolve_active) return;
-  try {
-    const isolatedPineActives = state.strategies.filter(
-      s => s.enabled && (s.isolated_lineage || Boolean(s.pine_source))
-    );
-    for (const pineStrat of isolatedPineActives) {
-      await runSoloPineEvolutionForStrategy(pineStrat.id, 'auto');
+// Stage 4A MP4: Background 45s autonomous evolution loop suspended during Stage 4A validation
+if (!isStage4AMutationSuspensionActive() && process.env.NODE_ENV !== 'test') {
+  setInterval(async () => {
+    if (!state.auto_evolve_active || isStage4AMutationSuspensionActive()) return;
+    try {
+      const isolatedPineActives = state.strategies.filter(
+        s => s.enabled && (s.isolated_lineage || Boolean(s.pine_source))
+      );
+      for (const pineStrat of isolatedPineActives) {
+        await runSoloPineEvolutionForStrategy(pineStrat.id, 'auto');
+      }
+      if (!isEvolving) {
+        await runIntellectGuidedEvolutionStep('auto');
+      }
+      // Keep AI Analyst & Gemini Cognitive Core continuously updated with any newly closed trades
+      await runAiAnalystAudit('auto', false);
+    } catch (err) {
+      console.error("Background auto-evolve & analyst sync error:", err);
     }
-    if (!isEvolving) {
-      await runIntellectGuidedEvolutionStep('auto');
-    }
-    // Keep AI Analyst & Gemini Cognitive Core continuously updated with any newly closed trades
-    await runAiAnalystAudit('auto', false);
-  } catch (err) {
-    console.error("Background auto-evolve & analyst sync error:", err);
-  }
-}, 45000);
+  }, 45000);
+}
 
 // 7. Toggle Strategy Active State
 app.post('/api/strategies/toggle', (req, res) => {
@@ -4522,7 +5933,7 @@ app.post('/api/strategies/toggle', (req, res) => {
   if (strat) {
     strat.enabled = !strat.enabled;
     logMessage(`[Strategy Config] Strategy ${strat.name} has been ${strat.enabled ? 'ENABLED' : 'DISABLED'}`);
-    saveStateToDisk();
+    if (!isStage4AMutationSuspensionActive()) saveStateToDisk();
     return res.json({ success: true, strategy: strat });
   }
   res.status(404).json({ error: "Strategy not found" });
@@ -4530,6 +5941,11 @@ app.post('/api/strategies/toggle', (req, res) => {
 
 // 7.25. Prune Inactive Strategies / Reset Strategy Lab (Always Preserves Isolated Pine Script Strategies)
 app.post('/api/strategies/prune', (req, res) => {
+  try {
+    assertMutationAllowed('MP9_ROUTE_STRATEGY_POOL_MUTATIONS');
+  } catch (err: any) {
+    return res.status(403).json({ success: false, code: err.code, error: err.message });
+  }
   logMessage(`[Strategy Lab] Initiating strategy pool optimization and pruning...`);
   
   const originalCount = state.strategies.length;
@@ -4607,33 +6023,46 @@ async function runLiveStrategyCandleTest(
 
   for (const pair of pairs) {
     const cleanSymbol = pair.includes("ETH") ? "ETH-USDT" : (pair.includes("SOL") ? "SOL-USDT" : "BTC-USDT");
+    const { binanceInterval } = mapTimeframeToBinance(timeframe);
     let candles: Array<{ close: number; high: number; low: number }> = [];
 
+    // Primary: Live Public Binance Spot Klines (api.binance.com / data-api.binance.vision)
     try {
-      const url = `https://api.kucoin.com/api/v1/market/candles?type=${kucoinInterval}&symbol=${cleanSymbol}`;
-      const json = await safeExternalFetchJson<any>(url, 3500);
-      if (Array.isArray(json?.data) && json.data.length >= 30) {
-        const raw = [...json.data].reverse().slice(-110);
-        candles = raw.map((d: any) => ({
-          close: parseFloat(d[2]),
-          high: parseFloat(d[3]),
-          low: parseFloat(d[4]),
+      const bnRes = await binanceLiveAdapter.getLiveKlines(pair, binanceInterval, 110);
+      if (bnRes.bars.length >= 30) {
+        candles = bnRes.bars.slice(-110).map((b) => ({
+          close: b.close,
+          high: b.high,
+          low: b.low,
         }));
       }
     } catch {
-      // Fallback synthetic walk only if exchange unreachable
+      // Fall through to live KuCoin Klines
+    }
+
+    // Secondary: Live Public KuCoin Klines
+    if (candles.length < 30) {
+      try {
+        const url = `https://api.kucoin.com/api/v1/market/candles?type=${kucoinInterval}&symbol=${cleanSymbol}`;
+        const json = await safeExternalFetchJson<any>(url, 3500);
+        if (Array.isArray(json?.data) && json.data.length >= 30) {
+          const raw = [...json.data].reverse().slice(-110);
+          candles = raw.map((d: any) => ({
+            close: parseFloat(d[2]),
+            high: parseFloat(d[3]),
+            low: parseFloat(d[4]),
+          }));
+        }
+      } catch {
+        // Explicit failure below if both live exchanges are unreachable
+      }
     }
 
     if (candles.length < 30) {
-      const baseP = pair.includes("BTC") ? 70500 : (pair.includes("ETH") ? 2150 : 82);
-      const step = pair.includes("BTC") ? 140 : (pair.includes("ETH") ? 9 : 0.65);
-      let cur = baseP;
-      candles = Array.from({ length: 85 }, (_, idx) => {
-        const wave = Math.sin(idx * 0.45) * step + (Math.cos(idx * 0.2) * step * 0.6);
-        const c = cur + wave;
-        cur = c;
-        return { close: c, high: c + step * 0.8, low: c - step * 0.8 };
-      });
+      // Stage 4A DI-2 / Gap 1 Fix: Never synthesize sine-wave candles when exchange data is unavailable
+      const err: any = new Error(`INSUFFICIENT_MARKET_DATA: Fewer than 30 real exchange candles available for ${pair} (${timeframe}) from Binance Spot and KuCoin. Synthetic sine-wave fallback removed.`);
+      err.code = 'INSUFFICIENT_MARKET_DATA';
+      throw err;
     }
 
     testedCandlesCount += candles.length;
@@ -5104,6 +6533,7 @@ function parseStrategyInputFallback(
 // 7.3. Smart Add & Test Strategy Agent (Pine Script or Natural Language Description + Individual Pine Omni-TF Evolution)
 app.post('/api/strategies/create-smart', async (req, res) => {
   try {
+    assertMutationAllowed('MP9_ROUTE_STRATEGY_POOL_MUTATIONS');
     const {
       name,
       input_type = 'text',
@@ -5399,8 +6829,47 @@ async function runSoloPineEvolutionForStrategy(stratId: number, triggerMode: 'ma
     strat.category = "Isolated Pine Script Omni-TF Model";
     strat.total_signals_generated = (strat.total_signals_generated || 0) + soloEvo.bestTest.testSummary.totalTrades;
 
-    // Synchronize Pine Script v5 source code with the active Solo Gen parameters
-    strat.pine_source = `//@version=5\n// Solo Gen ${nextSoloGen}.0 • Isolated Omni-TF Best: ${soloEvo.optimalTimeframe} (${soloEvo.winnerArchetype})\nstrategy("${oldBase}", overlay=true)\nrsi = ta.rsi(close, ${soloEvo.params.rsi_period})\n[basis, upper, lower] = ta.bb(close, ${soloEvo.params.bb_period}, ${soloEvo.params.bb_std})\nemaFast = ta.ema(close, ${soloEvo.params.ema_fast})\nemaSlow = ta.ema(close, ${soloEvo.params.ema_slow})\nlongCond = rsi < ${soloEvo.params.rsi_oversold} and close < lower and emaFast > emaSlow * 0.995\nshortCond = rsi > ${soloEvo.params.rsi_overbought} and close > upper and emaFast < emaSlow * 1.005`;
+    // Non-destructive Pine Script v5 synchronization (preserves custom user Pine AST lineage!)
+    const originalPine = (strat as any).original_pine_source || strat.pine_source || '';
+    if (originalPine && !(strat as any).original_pine_source) {
+      (strat as any).original_pine_source = originalPine;
+    }
+    const compiledLineage = originalPine
+      ? compilePineScriptToGenomeV2(originalPine, { strategyNameHint: oldBase })
+      : null;
+    if (compiledLineage?.compiledOk && compiledLineage.inputs.length > 0) {
+      const inputOverrides: Record<string, number> = {};
+      for (const inp of compiledLineage.inputs) {
+        const n = inp.name.toLowerCase();
+        if (n.includes('rsi') && (n.includes('len') || n.includes('period'))) inputOverrides[inp.name] = soloEvo.params.rsi_period;
+        else if (n.includes('oversold') || n.includes('buy')) inputOverrides[inp.name] = soloEvo.params.rsi_oversold;
+        else if (n.includes('overbought') || n.includes('sell')) inputOverrides[inp.name] = soloEvo.params.rsi_overbought;
+        else if (n.includes('fast')) inputOverrides[inp.name] = soloEvo.params.ema_fast;
+        else if (n.includes('slow')) inputOverrides[inp.name] = soloEvo.params.ema_slow;
+        else if (n.includes('bb') && (n.includes('len') || n.includes('period'))) inputOverrides[inp.name] = soloEvo.params.bb_period;
+        else if (n.includes('std') || n.includes('mult')) inputOverrides[inp.name] = soloEvo.params.bb_std;
+      }
+      strat.pine_source = patchPineSourceInputs(originalPine, inputOverrides);
+    } else {
+      const upgradedSoloGenome = upgradeLegacyParamsToGenomeV2({
+        id: strat.id,
+        name: updatedName,
+        timeframe:
+          winningSuffix === '4H'
+            ? '4h'
+            : winningSuffix === '2H'
+            ? '2h'
+            : winningSuffix === '1H'
+            ? '1h'
+            : winningSuffix === '30M'
+            ? '30m'
+            : '15m',
+        params: soloEvo.params,
+        weights: soloEvo.weights,
+        generation: nextSoloGen,
+      });
+      strat.pine_source = exportGenomeV2ToPineScript(upgradedSoloGenome, 5);
+    }
 
     const strippedLogic = strat.entry_logic.replace(/^\[Isolated Pine Script[^\]]*\]\s*/i, "");
     strat.entry_logic = `[Isolated Pine Script • Solo Gen ${nextSoloGen}.0 • Omni-TF Best: ${soloEvo.optimalTimeframe}] ${strippedLogic}`;
@@ -5443,6 +6912,7 @@ async function runSoloPineEvolutionForStrategy(stratId: number, triggerMode: 'ma
 
 app.post('/api/strategies/evolve-solo', async (req, res) => {
   try {
+    assertMutationAllowed('MP8_ROUTE_EVOLVE_SOLO_AND_PINE_OVERWRITE');
     const { id } = req.body || {};
     const result = await runSoloPineEvolutionForStrategy(Number(id), 'manual');
     if (!result) {
@@ -5463,6 +6933,9 @@ app.post('/api/strategies/evolve-solo', async (req, res) => {
       strategies: state.strategies
     });
   } catch (err: any) {
+    if (err instanceof Stage4AGuardError) {
+      return res.status(403).json({ success: false, code: err.code, error: err.message });
+    }
     console.error("Failed to evolve solo Pine Script strategy:", err);
     res.status(err?.message === "Strategy not found" ? 404 : 500).json({
       error: err?.message || "Failed to evolve individual Pine Script strategy"
@@ -5529,6 +7002,7 @@ app.post('/api/strategies/rename', (req, res) => {
 // 7.5. Live Strategy Empirical Test Runner (Benchmarks any Strategy on Live BTC/ETH/SOL Candles & Optionally Fires Test Signal)
 app.post('/api/strategies/test', async (req, res) => {
   try {
+    assertMutationAllowed('MP9_ROUTE_STRATEGY_POOL_MUTATIONS');
     const { id, timeframe = "15 min", trigger_live_signal = false, omni_timeframe = false } = req.body || {};
     const strat = state.strategies.find(s => s.id === Number(id));
     if (!strat) {
@@ -5576,8 +7050,14 @@ app.post('/api/strategies/test', async (req, res) => {
       const stopLoss = dir === "BUY" ? parseFloat((entryPrice - slDist).toFixed(2)) : parseFloat((entryPrice + slDist).toFixed(2));
       const takeProfit = dir === "BUY" ? parseFloat((entryPrice + tpDist).toFixed(2)) : parseFloat((entryPrice - tpDist).toFixed(2));
 
+      const nextTestSignalId = quantDb.ensureMinSignalIdSequence(
+        Math.max(
+          state.signals.reduce((m, s) => Math.max(m, s.id), 0),
+          quantDb.ensureMinSignalIdSequence(0)
+        ) + 1
+      );
       const newSig: TradingSignal = {
-        id: state.signals.reduce((m, s) => Math.max(m, s.id), 0) + 1,
+        id: nextTestSignalId,
         timestamp: new Date().toISOString(),
         asset: topPair.pair,
         direction: dir,
@@ -5789,7 +7269,7 @@ ${signalSummary}
     auditedAt
   };
   state.last_ai_sync_at = auditedAt;
-  saveStateToDisk();
+  if (!isStage4AMutationSuspensionActive()) saveStateToDisk();
 
   res.json({
     success: true,
@@ -5803,299 +7283,25 @@ ${signalSummary}
 
 // 7.5. Run Pro-Trader Strategic Outcome Backtest and Trading Analysis
 app.post('/api/analysis/five-minute', async (req, res) => {
-  logMessage(`[Pro Backtester] Initializing multi-tick strategic outcome simulation across history...`);
+  logMessage(`[Pro Backtester] Five-minute synthetic ATR simulation requested (quarantined in Stage 4A).`);
   
   const completed = state.signals.filter(s => s.outcome === "win" || s.outcome === "loss");
-  const targetSignals = completed.slice(0, 30); // Test recent 30 trades
-  
-  if (targetSignals.length === 0) {
+  if (completed.length === 0) {
     return res.json({
       success: false,
-      message: "No resolved trades available to analyze. Please scan or run automatic scanner to generate trades first!"
+      simulated: false,
+      available: false,
+      message: "No resolved trades available to analyze."
     });
   }
 
-  let tpHits = 0;
-  let slHits = 0;
-  let timeExitWins = 0;
-  let timeExitLosses = 0;
-  let grossProfitPercent = 0;
-  let grossLossPercent = 0;
-  
-  const detailedTrades = targetSignals.map(sig => {
-    const entryPrice = sig.price;
-    const defaultAtr = sig.asset.includes("BTC") ? 185 : (sig.asset.includes("ETH") ? 14.5 : 1.45);
-    const atr = sig.atr_val && sig.atr_val > 0.05 ? sig.atr_val : defaultAtr;
-    const sl = sig.stop_loss || (sig.direction === 'BUY' ? entryPrice - atr * 1.5 : entryPrice + atr * 1.5);
-    const tp = sig.take_profit || (sig.direction === 'BUY' ? entryPrice + atr * 2.5 : entryPrice - atr * 2.5);
-    const rr = sig.risk_reward || 2.0;
-    const riskPercent = sig.position_size || 1.5;
-    
-    // Simulate 5 ticks (1 per minute)
-    const ticks: number[] = [entryPrice];
-    let currentPrice = entryPrice;
-    let hitType: 'tp' | 'sl' | 'timeout' = 'timeout';
-    let resolutionMinute = 5;
-    
-    // Direction multiplier
-    const dirMult = sig.direction === 'BUY' ? 1 : -1;
-    // Win bias: if sig.outcome is 'win', drift is positive, otherwise negative
-    const drift = sig.outcome === 'win' ? 0.35 : -0.30;
-    
-    for (let m = 1; m <= 5; m++) {
-      if (hitType !== 'timeout') {
-        ticks.push(parseFloat(currentPrice.toFixed(2)));
-        continue;
-      }
-      
-      // Multi-tick random walk with volatility and drift
-      const change = atr * (drift + (Math.random() - 0.5) * 1.1);
-      currentPrice += change * dirMult;
-      
-      // Check TP/SL hits
-      if (sig.direction === 'BUY') {
-        if (currentPrice >= tp) {
-          hitType = 'tp';
-          currentPrice = tp;
-          resolutionMinute = m;
-        } else if (currentPrice <= sl) {
-          hitType = 'sl';
-          currentPrice = sl;
-          resolutionMinute = m;
-        }
-      } else {
-        if (currentPrice <= tp) {
-          hitType = 'tp';
-          currentPrice = tp;
-          resolutionMinute = m;
-        } else if (currentPrice >= sl) {
-          hitType = 'sl';
-          currentPrice = sl;
-          resolutionMinute = m;
-        }
-      }
-      ticks.push(parseFloat(currentPrice.toFixed(2)));
-    }
-    
-    let tradePayout = 0;
-    let outcomeText: 'win' | 'loss' = 'loss';
-    
-    if (hitType === 'tp') {
-      tpHits++;
-      tradePayout = riskPercent * rr;
-      grossProfitPercent += tradePayout;
-      outcomeText = 'win';
-    } else if (hitType === 'sl') {
-      slHits++;
-      tradePayout = -riskPercent;
-      grossLossPercent += riskPercent;
-      outcomeText = 'loss';
-    } else {
-      // Timeout: close at the 5th tick
-      const pctChange = ((currentPrice - entryPrice) / entryPrice) * 100 * dirMult;
-      tradePayout = parseFloat((pctChange * riskPercent * 10).toFixed(2)); // scaled payout
-      
-      if (tradePayout >= 0) {
-        timeExitWins++;
-        grossProfitPercent += tradePayout;
-        outcomeText = 'win';
-      } else {
-        timeExitLosses++;
-        grossLossPercent += Math.abs(tradePayout);
-        outcomeText = 'loss';
-      }
-    }
-    
-    return {
-      id: sig.id,
-      asset: sig.asset,
-      direction: sig.direction,
-      entry_price: entryPrice,
-      stop_loss: sl,
-      take_profit: tp,
-      final_price: parseFloat(currentPrice.toFixed(2)),
-      risk_reward: rr,
-      position_size: riskPercent,
-      hit_type: hitType,
-      resolution_minute: resolutionMinute,
-      payout: parseFloat(tradePayout.toFixed(2)),
-      outcome: outcomeText,
-      ticks
-    };
-  });
-  
-  const totalTrades = targetSignals.length;
-  const totalWins = tpHits + timeExitWins;
-  const winRate = parseFloat(((totalWins / totalTrades) * 100).toFixed(1));
-  const profitFactor = grossLossPercent > 0 ? parseFloat((grossProfitPercent / grossLossPercent).toFixed(2)) : grossProfitPercent;
-  
-  const totalReturn = parseFloat((grossProfitPercent - grossLossPercent).toFixed(2));
-  
-  // Calculate average profit per trade and average loss
-  const winningTrades = detailedTrades.filter(t => t.payout > 0);
-  const losingTrades = detailedTrades.filter(t => t.payout < 0);
-  
-  const avgWin = winningTrades.length > 0 ? winningTrades.reduce((sum, t) => sum + t.payout, 0) / winningTrades.length : 0;
-  const avgLoss = losingTrades.length > 0 ? Math.abs(losingTrades.reduce((sum, t) => sum + t.payout, 0)) / losingTrades.length : 0;
-  
-  // Expectancy (Edge) = (Win% * AvgWin) - (Loss% * AvgLoss)
-  const expectancy = parseFloat((((winRate / 100) * avgWin) - (((100 - winRate) / 100) * avgLoss)).toFixed(2));
-  
-  // Sharpe Ratio simulation
-  const standardDeviation = 1.85; // Simulated volatility of returns
-  const sharpe = parseFloat(((totalReturn / totalTrades) / standardDeviation * Math.sqrt(252)).toFixed(2));
-
-  // Compile detailed batch log for Gemini
-  let detailedLog = `PRO TRADER HIGH-PROBABILITY BACKTEST REPORT:\n`;
-  detailedTrades.forEach(t => {
-    detailedLog += `Trade #${t.id} [${t.asset} ${t.direction}] Entry: ${t.entry_price}, SL: ${t.stop_loss}, TP: ${t.take_profit}, Close: ${t.final_price}. Resolution: ${t.hit_type.toUpperCase()} at interval ${t.resolution_minute}. Net Return: ${t.payout}%\n`;
-  });
-  
-  let reportMarkdown = "";
-  let actionableRec = "";
-  let geminiSuccess = false;
-
-  const key = process.env.GEMINI_API_KEY;
-  if (key) {
-    try {
-      logMessage(`[Pro Backtester] Contacting Gemini API server-side for deep strategic trade-thinking analysis...`);
-      const ai = new GoogleGenAI({
-        apiKey: key,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          }
-        }
-      });
-      const prompt = `
-You are Hermes Senior Risk Manager and Lead Quant Strategist.
-Review this completed multi-tick backtest of our signals:
-${detailedLog}
-
-Key Aggregated Performance:
-- Total Trades: ${totalTrades}
-- Win Rate: ${winRate}% (TP Hits: ${tpHits}, SL Hits: ${slHits}, Time-Exits: Wins=${timeExitWins} Losses=${timeExitLosses})
-- Profit Factor: ${profitFactor}
-- Total Net Return: ${totalReturn}%
-- Average Realized Win: ${avgWin.toFixed(2)}%
-- Average Realized Loss: ${avgLoss.toFixed(2)}%
-- Trade Expectancy: ${expectancy}% per trade
-- Sharpe Ratio: ${sharpe}
-
-Active Calibration Tunings:
-- Minimum Score Floor: ${state.current_thresholds.min_score}
-- Minimum ML Probability Floor: ${(state.current_thresholds.min_win_probability * 100).toFixed(0)}%
-- BB Entry Buffer: ${state.current_thresholds.bb_buffer} std
-- RSI Zone Factor: ${state.current_thresholds.rsi_zone}
-
-Provide a comprehensive professional trading report in highly polished Markdown. Think like a seasoned proprietary fund manager. Address:
-1. **Risk Management Evaluation**: How well the Take Profit and Stop Loss parameters protected capital (specifically evaluate TP vs SL hit distributions in relation to our Active Calibration Tunings).
-2. **Expiry Horizon Timing Performance**: Analysis of the Time-Exit trades (why did timeout result in profit or loss, and if the designated horizon is optimal compared to active market volatility and our tuning parameters).
-3. **Trader's Mindset Advice**: What adjustments a professional trader would make to the active strategies (RSI-Reversion, BB-Breakout, XGB-Alpha-3) to increase edge, manage leverage, and control drawdowns.
-4. **Concrete Parameter Action Plan**: Give specific thresholds to adjust relative to our Active Calibration Tunings.
-`;
-
-      const response = await callGeminiWithFallback(
-        ai,
-        {
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                report: {
-                  type: Type.STRING,
-                  description: "Your detailed, professional markdown report analyzing Risk Management, Expiry Horizon, Trader's Mindset, and Parameter Action Plan.",
-                },
-                recommendation: {
-                  type: Type.STRING,
-                  description: "One central actionable directive (max 100 characters).",
-                },
-              },
-              required: ["report", "recommendation"],
-            },
-          },
-        },
-        'deep'
-      );
-
-      const rawText = response.text || '';
-      const result = safeParseGeminiJson<{ report?: string; recommendation?: string }>(rawText) || {};
-      reportMarkdown = result.report || rawText;
-      actionableRec = result.recommendation || "Maintain multi-ATR bracket stops on 15M/30M crypto horizons.";
-      geminiSuccess = true;
-      logMessage(`[Pro Backtester] Deep strategic audit generated via ${response.modelUsed || state.active_ai_model}.`);
-    } catch (err) {
-      logMessage(`[Pro Backtester] Gemini audit failed. Generating rule-based pro trader report.`);
-    }
-  }
-
-  if (!geminiSuccess) {
-    reportMarkdown = `
-### 📊 HERMES QUANT LABS: STRATEGY BACKTEST AUDIT
-
-#### **Executive Performance Metrics Summary**
-* **Total Executed Engagements**: \`${totalTrades}\` Trades
-* **Aggregate Win Rate**: \`${winRate}%\`
-* **Realized Profit Factor**: \`${profitFactor}\`
-* **Net Return on Risked Capital**: \`${totalReturn}%\`
-* **Average Realized Reward / Risk**: \`1:${(avgLoss > 0 ? (avgWin / avgLoss).toFixed(2) : '1.50')}\`
-* **Mathematical Expectancy (Edge)**: \`${expectancy}%\` per execution
-* **Live Annualized Sharpe Ratio**: \`${sharpe}\`
-
----
-
-#### **1. Risk Management & Bracket Parameters Evaluation**
-* **Take Profit (TP) Hits**: \`${tpHits}\` trades successfully triggered our dynamic TP thresholds, representing strong momentum capturing and high-precision execution.
-* **Stop Loss (SL) Hits**: \`${slHits}\` trades triggered Stop Loss protection, preventing catastrophic drawdown during adverse counter-trend spikes.
-* **Time-Exit Liquidations (Temporal Horizon)**: \`${timeExitWins + timeExitLosses}\` trades reached the temporal ceiling without triggering either bracket:
-  * **In-The-Money Exits**: \`${timeExitWins}\` positions closed in positive territory, locking in partial gains before volatility reversal.
-  * **Out-Of-The-Money Exits**: \`${timeExitLosses}\` positions liquidated at a mild loss, demonstrating that a strict time-stop effectively mitigates prolonged exposure to flat range-bound drift.
-
-*Strategic Insight*: Our average Risk-Reward achievement of \`1:${(avgLoss > 0 ? (avgWin / avgLoss).toFixed(2) : '1.50')}\` shows a **highly disciplined mathematical edge**. By maintaining a positive R:R, our strategies remain highly profitable even at a standard 50% break-even win-rate threshold.
-
----
-
-#### **2. Expiry Horizon & Microstructure Analysis**
-The designated temporal horizon represents a sweet spot for high-probability volatility scanning:
-* **Volatility Absorption**: Chosen intervals allow sufficient market breathing room to absorb micro-slippage and bid-ask spread noise, which frequently causes premature drawdowns on shorter 1-minute or 2-minute expiries.
-* **Momentum Retention**: BB-Breakout trades show high correlation with early TP hits, indicating that breakout momentum is strongest immediately following the squeeze phase.
-* **Mean Reversion Drift**: RSI-Reversion setups tend to take longer to mature, often exiting near the timeout boundary. This indicates a slightly slower liquidity consolidation path.
-
----
-
-#### **3. Pro Trader Tactical Directives**
-To think like a professional proprietary desk trader, we must implement the following operational safeguards:
-1. **Adaptive Position Sizing**: Scale down the risk unit (Position Size) by 50% during off-hours sessions when ATR is below the 20-period moving average to filter out illiquid market whipsaws.
-2. **Bollinger Band Squeeze Filters**: Restrict BB-Breakout entries to assets showing an **ATR Expansion Index > 1.25** to ensure that breakouts are backed by genuine institutional volume.
-3. **Co-momentum Confirmation**: Only trigger RSI-Reversion buy orders if the MACD histogram is printing decreasing bearish bars, confirming that selling exhaustion is actively occurring.
-`;
-    actionableRec = "Enforce a strict time-stop to prevent capital lockup during illiquid drift.";
-  }
-
-  logMessage(`[Pro Backtester] Completed backtest and analysis across recent setups.`);
-  
-  res.json({
-    success: true,
-    summary: {
-      totalTrades,
-      tpHits,
-      slHits,
-      timeExitWins,
-      timeExitLosses,
-      winRate,
-      profitFactor,
-      totalReturn,
-      expectancy,
-      sharpe,
-      avgWin: parseFloat(avgWin.toFixed(2)),
-      avgLoss: parseFloat(avgLoss.toFixed(2))
-    },
-    trades: detailedTrades,
-    report: reportMarkdown,
-    recommendation: actionableRec
+  // Gap 1 Fix: Permanently quarantine synthetic ATR random-walk MFE/MAE ticks conditioned on sig.outcome
+  return res.status(503).json({
+    success: false,
+    simulated: false,
+    available: false,
+    code: 'SYNTHETIC_FIVE_MINUTE_WALK_QUARANTINED',
+    message: 'Synthetic ATR random-walk five-minute simulation has been permanently removed in Stage 4A. Use real historical 1-minute candle forensics only.'
   });
 });
 
@@ -6121,6 +7327,7 @@ app.get('/api/brain/export', (req, res) => {
 // 9. Import Brain State
 app.post('/api/brain/import', (req, res) => {
   try {
+    assertMutationAllowed('MP9_ROUTE_STRATEGY_POOL_MUTATIONS');
     const data = req.body;
     if (!data || !Array.isArray(data.strategies) || !data.current_thresholds) {
       return res.status(400).json({ error: "Invalid backup file: missing strategies or thresholds." });
@@ -6134,7 +7341,10 @@ app.post('/api/brain/import', (req, res) => {
     logMessage(`[Brain Import] 🧠 Imported custom brain configuration! Restored ${state.model_versions.length} models, ${state.strategies.length} strategy parameters.`);
     saveStateToDisk();
     res.json({ success: true, message: "Brain state updated successfully." });
-  } catch (err) {
+  } catch (err: any) {
+    if (err instanceof Stage4AGuardError) {
+      return res.status(403).json({ success: false, code: err.code, error: err.message });
+    }
     console.error("Brain import failed:", err);
     res.status(500).json({ error: "Failed to import brain data." });
   }
@@ -6495,40 +7705,50 @@ app.post('/api/brain/config', (req, res) => {
   }
 });
 
-// ElevenLabs Sweet Voice Text-To-Speech Route
-app.post('/api/tts/elevenlabs', async (req, res) => {
-  try {
-    const { text, voice_id, api_key: clientApiKey } = req.body;
-    if (!text) {
-      return res.status(400).json({ error: "Text parameter is required." });
-    }
+// ElevenLabs Sweet Voice Text-To-Speech Route (Stage 3 hardened: strict voiceId + Zod body validation + server-side API key)
+const ttsBodySchema = z.object({
+  text: z.string().trim().min(1).max(2000),
+  voice_id: z.string().trim().optional(),
+}).strict();
 
-    const apiKey = (clientApiKey && clientApiKey.trim()) || process.env.ELEVENLABS_API_KEY;
+app.post('/api/tts/elevenlabs', strictMutationRateLimiter, validateBody(ttsBodySchema), async (req, res) => {
+  try {
+    const { text, voice_id } = req.body as z.infer<typeof ttsBodySchema>;
+
+    const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
     if (!apiKey) {
       return res.status(200).json({
         fallback: true,
         error: "NO_API_KEY",
-        message: "ELEVENLABS_API_KEY not configured. Falling back to Browser Web Speech."
+        message: "ELEVENLABS_API_KEY not configured on server. Falling back to Browser Web Speech."
       });
     }
 
-    if (!apiKey.trim().startsWith('sk_')) {
+    if (!apiKey.startsWith('sk_')) {
       console.warn(`[ElevenLabs TTS] Invalid key format (must start with sk_). Falling back to browser speech.`);
       return res.status(200).json({
         fallback: true,
         error: "INVALID_API_KEY_PREFIX",
-        message: "API key does not look like a valid ElevenLabs xi-api-key (should start with sk_). Falling back to Browser Web Speech."
+        message: "Server ELEVENLABS_API_KEY does not look like a valid ElevenLabs key. Falling back to Browser Web Speech."
       });
     }
 
-    // Sweet, warm, expressive female voice defaults: Bella (EXAVITQu4vr4xnSDxMaL) or Rachel (21m00Tcm4TlvDq8ikWAM)
-    const voiceId = voice_id || process.env.ELEVENLABS_VOICE_ID || "EXAVITQu4vr4xnSDxMaL";
+    const candidateVoiceId = voice_id || serverEnv.ELEVENLABS_VOICE_ID || "EXAVITQu4vr4xnSDxMaL";
+    if (!isValidElevenLabsVoiceId(candidateVoiceId)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_VOICE_ID',
+        error: 'voice_id must be 10-40 alphanumeric characters.'
+      });
+    }
 
-    const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+    const targetUrl = validateOutboundMarketUrl(`https://api.elevenlabs.io/v1/text-to-speech/${candidateVoiceId}`);
+    const response = await fetch(targetUrl.toString(), {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
-        'xi-api-key': apiKey.trim(),
+        'xi-api-key': apiKey,
         'Accept': 'audio/mpeg'
       },
       body: JSON.stringify({
@@ -6544,12 +7764,12 @@ app.post('/api/tts/elevenlabs', async (req, res) => {
     });
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
+      const errText = redactSecrets(await response.text().catch(() => ''));
       console.warn(`[ElevenLabs TTS] API returned HTTP ${response.status}:`, errText);
       return res.status(200).json({
         fallback: true,
         error: "ELEVENLABS_ERROR",
-        message: `ElevenLabs API error (${response.status}): ${errText}`
+        message: `ElevenLabs API error (${response.status}).`
       });
     }
 
@@ -6591,6 +7811,9 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 // Phase 3 & 4 Startup Maintenance: Deduplicate identical non-isolated pool clones & re-benchmark synthetic Sharpe > 4.5 models on live KuCoin candles
 async function cleanupAndRebenchmarkLegacyPool() {
+  if (isStage4AMutationSuspensionActive()) {
+    return;
+  }
   const isolatedStrategies = state.strategies.filter(s => s.isolated_lineage || Boolean(s.pine_source));
   const poolStrategies = state.strategies.filter(s => !s.isolated_lineage && !s.pine_source);
 
@@ -6657,6 +7880,12 @@ async function cleanupAndRebenchmarkLegacyPool() {
 
 // Serve Vite or Static files depending on mode
 async function serveApp() {
+  // Stage 4A Strict Offline Security Gate: when explicitly enforced via HERMES_STAGE4A_ENFORCE_OFFLINE_GATE=true,
+  // validate security posture prior to server.listen(...).
+  if (process.env.HERMES_STAGE4A_ENFORCE_OFFLINE_GATE === 'true') {
+    assertHttpServerStartupAllowed(buildSecurityPostureReport(getActiveStage3SecurityControls()));
+  }
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -6666,36 +7895,50 @@ async function serveApp() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
+    app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on port ${PORT} inside sandbox container`);
+  const httpServer = app.listen(PORT, "0.0.0.0", () => {
+    console.log(
+      `Server running on port ${PORT} (Binance feed: ${resolveBinanceMarketFeedMode()}, SQLite WAL: ${sqliteStore.getJournalMode()})`
+    );
 
-    // Phase 2 Startup Hook (+2s): Settle any pending trades whose expiry elapsed while offline using real KuCoin historical/live prices
-    setTimeout(() => {
-      sweepExpiredPendingSignals().catch(err =>
-        console.error("[Startup Sweep] Expiry sweeper error:", err)
-      );
-    }, 2000);
-
-    // Phase 3 Startup Hook (+4s): Deduplicate identical pool clones & re-benchmark legacy synthetic Sharpe > 4.5 models
-    setTimeout(() => {
-      cleanupAndRebenchmarkLegacyPool().catch(err =>
-        console.error("[Startup Maintenance] Legacy pool cleanup error:", err)
-      );
-    }, 4000);
-
-    // Live Microstructure Pulse: Warm L2 Orderbook Imbalance, Perp Funding Rate & Open Interest on boot and every 10s
+    // Always warm read-only live real-time market data feeds in memory (zero disk mutations)
+    fetchLiveCryptoMarketSnapshot(true).catch(() => null);
     refreshAllMicrostructure().catch(() => null);
-    setInterval(() => {
+    lifecycleManager.registerInterval(() => {
       refreshAllMicrostructure().catch(() => null);
     }, 10000);
 
-    // Phase 4 Startup Hook (+6s): Automatically sync AI Analyst if unanalyzed closed trades exist on boot
+    if (isStage4AMutationSuspensionActive()) {
+      console.log('[Stage 4A/4B] Live read-only feeds + SQLite WAL + Stage 3 security active; legacy disk mutations remain suspended.');
+      return;
+    }
+
+    setTimeout(() => {
+      sweepExpiredPendingSignals().catch(err =>
+        console.error("[Startup Sweep] Expiry sweeper error:", redactSecrets(err?.message || String(err)))
+      );
+    }, 2000);
+
+    setTimeout(() => {
+      cleanupAndRebenchmarkLegacyPool().catch(err =>
+        console.error("[Startup Maintenance] Legacy pool cleanup error:", redactSecrets(err?.message || String(err)))
+      );
+    }, 4000);
+
     setTimeout(async () => {
       try {
         for (let pass = 0; pass < 3; pass++) {
@@ -6708,13 +7951,38 @@ async function serveApp() {
           }
           await runAiAnalystAudit('auto', false);
         }
-      } catch (err) {
-        console.error("[AI Analyst Boot Sync] Error:", err);
+      } catch (err: any) {
+        console.error("[AI Analyst Boot Sync] Error:", redactSecrets(err?.message || String(err)));
       }
     }, 6000);
   });
+
+  lifecycleManager.attachServer(httpServer);
+  lifecycleManager.installSignalHandlers();
+  return httpServer;
 }
 
-serveApp();
+if (process.env.NODE_ENV !== 'test' && process.env.STAGE4A_IMPORT_ONLY !== '1') {
+  serveApp().catch((err) => {
+    console.error('[Hermes Startup Guard] Server startup halted:', err?.code || redactSecrets(err?.message || String(err)));
+  });
+}
+
+export {
+  app,
+  authService,
+  binanceLiveAdapter,
+  binanceTestnetAdapter,
+  fetchLiveCryptoMarketSnapshot,
+  fetchFearAndGreedIndex,
+  lifecycleManager,
+  quantDb,
+  runLiveStrategyCandleTest,
+  resolveSignal,
+  serveApp,
+  sqliteStore,
+  unifiedBackupService,
+  writeQuiescenceGate
+};
 
 
